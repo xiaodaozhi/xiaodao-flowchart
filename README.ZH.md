@@ -1,6 +1,6 @@
 # 小刀流程图
 
-**中文** | [English](./README.md) | [Demo](https://flowchart.xdz.me)
+**中文** | [English](./README.md) | [Demo](https://editor.xiaodaozhi.com)
 
 [![Downloads](https://img.shields.io/npm/d18m/xiaodao-flowchart)](https://www.npmjs.com/package/xiaodao-flowchart)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)

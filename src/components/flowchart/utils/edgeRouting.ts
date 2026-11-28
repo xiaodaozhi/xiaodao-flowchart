@@ -25,7 +25,17 @@ export function computeOrthogonalWaypoints(
   sourceRect?: Rect,
   targetRect?: Rect,
 ): Point[] {
-  const points = buildSafeWaypoints(source, sourceAnchor, target, targetAnchor, sourceRect, targetRect);
+  let points = buildSafeWaypoints(source, sourceAnchor, target, targetAnchor, sourceRect, targetRect);
+  if (sourceRect && targetRect && !endpointZonesSafe(points, sourceRect, targetRect)) {
+    const endpointRoute = routeAroundEndpointNodes(
+      points,
+      sourceAnchor,
+      targetAnchor,
+      sourceRect,
+      targetRect,
+    );
+    if (endpointRoute) points = endpointRoute;
+  }
   if (allNodes && allNodes.length > 0) {
     return avoidThirdPartyNodes(points, allNodes, excludeNodeIds ?? [], sourceAnchor, targetAnchor);
   }
@@ -213,6 +223,56 @@ function buildSafeWaypoints(
   paths.push(pN);
   paths.push(target);
   return paths;
+}
+
+function endpointZonesSafe(points: Point[], sourceRect: Rect, targetRect: Rect): boolean {
+  if (points.length < 3) return true;
+
+  const sourceZone = makeZone(sourceRect);
+  const targetZone = makeZone(targetRect);
+  const first = points[0]!;
+  const firstExit = points[1]!;
+  const lastExit = points[points.length - 2]!;
+  const last = points[points.length - 1]!;
+
+  if (segHits(first, firstExit, targetZone)) return false;
+  if (segHits(lastExit, last, sourceZone)) return false;
+  return pathSafe(points.slice(1, -1), { src: sourceZone, tgt: targetZone });
+}
+
+function routeAroundEndpointNodes(
+  basePoints: Point[],
+  sourceAnchor: AnchorPosition,
+  targetAnchor: AnchorPosition,
+  sourceRect: Rect,
+  targetRect: Rect,
+): Point[] | null {
+  const source = basePoints[0]!;
+  const target = basePoints[basePoints.length - 1]!;
+  const sourceNode: NodeRect = { id: '__source__', type: 'endpoint', ...sourceRect };
+  const targetNode: NodeRect = { id: '__target__', type: 'endpoint', ...targetRect };
+
+  const startExit = chooseEndpoint(source, basePoints[1], sourceAnchor, [targetNode], 'source');
+  const endExit = chooseEndpoint(
+    target,
+    basePoints[basePoints.length - 2],
+    targetAnchor,
+    [sourceNode],
+    'target',
+  );
+  if (samePoint(startExit, source) || samePoint(endExit, target)) return null;
+
+  const routed = findGridRoute(
+    startExit,
+    endExit,
+    basePoints,
+    [sourceNode, targetNode],
+    targetAnchor === 'left' || targetAnchor === 'right' ? 'h' : 'v',
+  );
+  if (!routed) return null;
+
+  const result = cleanPath([source, ...routed, target]);
+  return endpointZonesSafe(result, sourceRect, targetRect) ? result : null;
 }
 
 // ─── Same side ──────────────────────────────────────────────────────────
@@ -738,6 +798,10 @@ function cleanPath(points: Point[]): Point[] {
 
 function pointKey(point: Point): string {
   return `${point.x},${point.y}`;
+}
+
+function samePoint(a: Point, b: Point): boolean {
+  return a.x === b.x && a.y === b.y;
 }
 
 function uniqueSorted(values: number[]): number[] {
