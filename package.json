@@ -1,9 +1,9 @@
 {
   "name": "xiaodao-flowchart",
   "version": "0.1.5",
-  "description": "A Vue 3 component for flowchart drawing",
+  "description": "A self-contained Vue 3 component for drawing flowcharts and diagrams directly in the browser.",
   "type": "module",
-  "homepage": "https://xiaodaozhi.com/xiaodao-flowchart.html",
+  "homepage": "https://editor.xiaodaozhi.com",
   "license": "MIT",
   "keywords": [
     "vue",
