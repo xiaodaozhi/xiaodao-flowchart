@@ -121,8 +121,10 @@ pnpm dev
 
 ```vue
 <template>
+  <label><input v-model="editable" type="checkbox" /> 编辑模式</label>
   <FlowchartContainer
     v-model="data"
+    :editable="editable"
     theme="light"
     locale="zh-CN"
     :width="800"
@@ -132,10 +134,11 @@ pnpm dev
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import FlowchartContainer from 'xiaodao-flowchart'
+import { FlowchartContainer } from 'xiaodao-flowchart'
 import 'xiaodao-flowchart/style.css'
 import type { FlowchartData } from 'xiaodao-flowchart'
 
+const editable = ref(true)
 const data = ref<FlowchartData>({
   nodes: [
     { id: 'n1', type: 'rectangle', x: 80, y: 80, width: 160, height: 60, label: '开始' },
@@ -155,6 +158,7 @@ const data = ref<FlowchartData>({
 | 属性 | 类型 | 默认值 | 说明 |
 |------|------|---------|-------------|
 | `modelValue`（v-model） | `FlowchartData` | `[]` | 图数据，通过 `v-model` 双向绑定。 |
+| `editable` | `boolean` | `true` | 设为 `false` 进入浏览模式，可平移、缩放和重置视图。切换模式会保留图数据和撤销历史。 |
 | `theme` | `'light' \| 'dark'` | `'light'` | 主题模式。 |
 | `locale` | `'zh-CN' \| 'en-US'` | `'zh-CN'` | 内置文案的语言。 |
 | `mobile` | `boolean` | `false` | 移动端模式：收起侧边栏并优化触摸交互。 |

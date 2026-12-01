@@ -1,13 +1,16 @@
 <template>
   <div
+    ref="containerRef"
     class="flowchart-container"
     :class="{ 'theme-dark': resolvedTheme === 'dark' }"
     :style="{ width: resolvedWidth, height: resolvedHeight }"
     tabindex="0"
+    @pointerdown.capture="focusDiagram"
     @drop.prevent
     @dragover.prevent
   >
     <NodeSidebar
+      v-if="editable"
       :templates="templates"
       :line-tool-active="lineToolActive"
       :selected-node-tool="selectedNodeTool"
@@ -123,6 +126,7 @@
       class="canvas-area"
     >
       <FlowchartCanvas
+        :editable="editable"
         :nodes="internalData.nodes"
         :edges="internalData.edges"
         :free-lines="internalData.freeLines ?? []"
@@ -160,6 +164,7 @@
       />
       <div class="canvas-toolbar">
         <button
+          v-if="editable"
           class="canvas-tb-btn"
           :disabled="!canUndo"
           :title="i18n.t('toolbar.undo')"
@@ -177,6 +182,7 @@
           ><path d="M3 10h10a5 5 0 0 1 0 10H9" /><polyline points="7 6 3 10 7 14" /></svg>
         </button>
         <button
+          v-if="editable"
           class="canvas-tb-btn"
           :disabled="!canRedo"
           :title="i18n.t('toolbar.redo')"
@@ -275,7 +281,7 @@
           ><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" /></svg>
         </button>
         <button
-          v-if="selectedNodeId !== null || selectedEdgeId !== null || selectedFreeLineId !== null"
+          v-if="editable && (selectedNodeId !== null || selectedEdgeId !== null || selectedFreeLineId !== null)"
           class="canvas-tb-btn canvas-tb-delete"
           :title="deleteButtonTitle"
           @click="handleDelete()"
@@ -298,11 +304,13 @@
         </button>
       </div>
       <NodeActionBar
+        v-if="editable"
         :visible="selectedNodeId !== null"
         :current-color="selectedNodeColor"
         @pick-color="onPickNodeColor"
       />
       <EdgeActionBar
+        v-if="editable"
         :visible="selectedEdgeId !== null || selectedFreeLineId !== null"
         :current-color="selectedEdgeOrLineColor"
         @pick-color="onPickEdgeOrLineColor"
@@ -332,14 +340,15 @@ import FlowchartCanvas from './FlowchartCanvas.vue';
 import NodeActionBar from './NodeActionBar.vue';
 import EdgeActionBar from './EdgeActionBar.vue';
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   modelValue: FlowchartData;
+  editable?: boolean;
   theme?: Theme;
   locale?: Locale;
   mobile?: boolean;
   width?: string | number;
   height?: string | number;
-}>();
+}>(), { editable: true });
 
 const resolvedTheme = computed(() => props.theme ?? 'light');
 const resolvedLocale = computed(() => props.locale ?? 'zh-CN');
@@ -386,6 +395,7 @@ const deleteButtonTitle = computed(() => {
 });
 const lineToolActive = ref(false);
 const selectedNodeTool = ref<NodeType | null>(null);
+const containerRef = ref<HTMLElement | null>(null);
 const canvasAreaRef = ref<HTMLElement | null>(null);
 const sidebarNodeDrag = ref<{ nodeType: NodeType; clientX: number; clientY: number } | null>(null);
 const sidebarLineDrag = ref<{ clientX: number; clientY: number } | null>(null);
@@ -539,21 +549,45 @@ const editingInfo = computed(() => {
   };
 });
 
+function cancelEditorInteraction() {
+  cancelDrawing();
+  lineToolActive.value = false;
+  selectedNodeTool.value = null;
+  sidebarNodeDrag.value = null;
+  sidebarLineDrag.value = null;
+  selection.clearSelection();
+  cancelEditing();
+}
+
+watch(() => props.editable, (editable) => {
+  if (editable) return;
+  cancelEditorInteraction();
+  emit('nodeSelect', null);
+  emit('edgeSelect', null);
+});
+
+function focusDiagram() {
+  const container = containerRef.value;
+  if (container && !container.contains(document.activeElement)) {
+    container.focus({ preventScroll: true });
+  }
+}
+
+function acceptsEditEvent(event: Event) {
+  if (!props.editable) return false;
+  const owner = event.target instanceof Element && event.target.closest('.flowchart-container');
+  return !owner || owner === containerRef.value;
+}
+
 useKeyboard({
   Delete: handleDelete,
   Backspace: handleDelete,
-  Escape: () => {
-    cancelDrawing();
-    lineToolActive.value = false;
-    selectedNodeTool.value = null;
-    selection.clearSelection();
-    cancelEditing();
-  },
+  Escape: cancelEditorInteraction,
   ArrowUp: (e: KeyboardEvent) => nudgeNode(e, 0, -1),
   ArrowDown: (e: KeyboardEvent) => nudgeNode(e, 0, 1),
   ArrowLeft: (e: KeyboardEvent) => nudgeNode(e, -1, 0),
   ArrowRight: (e: KeyboardEvent) => nudgeNode(e, 1, 0),
-});
+}, acceptsEditEvent);
 
 onMounted(() => {
   window.addEventListener('keydown', onUndoRedoKeydown);
@@ -569,6 +603,7 @@ onUnmounted(() => {
 });
 
 function onUndoRedoKeydown(e: KeyboardEvent) {
+  if (!acceptsEditEvent(e)) return;
   const mod = e.metaKey || e.ctrlKey;
   if (!mod) return;
   if (e.key === 'z' || e.key === 'Z') {
@@ -662,6 +697,7 @@ function pasteClipboard() {
 }
 
 function onExternalPaste(e: ClipboardEvent) {
+  if (!acceptsEditEvent(e)) return;
   // If we have internal clipboard content, use that (handles Ctrl+V paste of flowchart items)
   if (internalClipboard.value) {
     e.preventDefault();
@@ -675,7 +711,7 @@ function onExternalPaste(e: ClipboardEvent) {
   e.preventDefault();
   const label = text.length > 100 ? text.slice(0, 100) : text;
   // Place the text node at the center of the current viewport
-  const container = document.querySelector('.flowchart-container');
+  const container = containerRef.value;
   if (!container) return;
   const containerWidth = container.clientWidth;
   const containerHeight = container.clientHeight;

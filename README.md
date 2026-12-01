@@ -121,8 +121,10 @@ Navigate to `http://localhost:5173` to see the demo application (`src/App.vue`).
 
 ```vue
 <template>
+  <label><input v-model="editable" type="checkbox" /> Edit mode</label>
   <FlowchartContainer
     v-model="data"
+    :editable="editable"
     theme="light"
     locale="zh-CN"
     :width="800"
@@ -132,10 +134,11 @@ Navigate to `http://localhost:5173` to see the demo application (`src/App.vue`).
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import FlowchartContainer from 'xiaodao-flowchart'
+import { FlowchartContainer } from 'xiaodao-flowchart'
 import 'xiaodao-flowchart/style.css'
 import type { FlowchartData } from 'xiaodao-flowchart'
 
+const editable = ref(true)
 const data = ref<FlowchartData>({
   nodes: [
     { id: 'n1', type: 'rectangle', x: 80, y: 80, width: 160, height: 60, label: 'Start' },
@@ -155,6 +158,7 @@ const data = ref<FlowchartData>({
 | Prop | Type | Default | Description |
 |------|------|---------|-------------|
 | `modelValue` (v-model) | `FlowchartData` | `[]` | Diagram data, bound with `v-model` (two-way). |
+| `editable` | `boolean` | `true` | Set to `false` for read-only browsing with pan, zoom and reset view. Switching modes preserves the diagram and undo history. |
 | `theme` | `'light' \| 'dark'` | `'light'` | Theme mode. |
 | `locale` | `'zh-CN' \| 'en-US'` | `'zh-CN'` | Language for built-in labels. |
 | `mobile` | `boolean` | `false` | Mobile mode: collapses the sidebar and optimizes touch handling. |

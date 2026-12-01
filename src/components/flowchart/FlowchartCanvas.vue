@@ -120,7 +120,10 @@
         fill="url(#sub10)"
       />
 
-      <g :transform="transformStr">
+      <g
+        :transform="transformStr"
+        :pointer-events="editable ? undefined : 'none'"
+      >
         <g class="edges-layer">
           <FlowchartEdgeCmp
             v-for="edge in validEdges"
@@ -130,7 +133,7 @@
             :target-node="getNode(edge.targetNodeId)!"
             :is-selected="edge.id === selectedEdgeId"
             :all-nodes="edgeRoutingNodes"
-            @click="(eid: string) => emit('edgeClick', eid)"
+            @click="(eid: string) => editable && emit('edgeClick', eid)"
           />
           <!-- Free lines -->
           <g
@@ -351,7 +354,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import './style/theme.css';
 import type { FlowchartNode, FlowchartEdge, FreeLine, CanvasViewport, EdgeDrawingState, AnchorPosition, ResizeHandleId, NodeType } from './types/index';
 import { MIN_NODE_WIDTH, MIN_NODE_HEIGHT } from './types';
@@ -369,6 +372,7 @@ const { theme: currentTheme } = useFlowchartContext();
 const BASE = 15;
 
 const props = defineProps<{
+  editable: boolean;
   nodes: FlowchartNode[]; edges: FlowchartEdge[]; freeLines: FreeLine[]; viewport: CanvasViewport;
   selectedNodeId: string | null; selectedEdgeId: string | null; selectedFreeLineId: string | null;
   lineToolActive: boolean;
@@ -479,6 +483,7 @@ const nodeToolDrawW = ref(0);
 const nodeToolDrawH = ref(0);
 
 const cursorStyle = computed(() => {
+  if (!props.editable) return 'grab';
   if (drag.type === 'pan') return 'grabbing';
   if (drag.type === 'node' || drag.type === 'clickPending') return 'move';
   if (drag.type === 'resize') return 'default';
@@ -555,6 +560,7 @@ const drawingArrowHead = computed(() => {
 });
 
 let drag: DragState = { type: 'none' };
+let activePointerId: number | null = null;
 const MIN_DRAG = 3;
 let lastClickNodeId: string | null = null;
 let lastClickTime = 0;
@@ -594,13 +600,14 @@ function clearNodeToolPreview() {
 }
 
 function onPointerDown(event: PointerEvent) {
-  if (event.button === 1) {
+  if (event.button !== 0 && event.button !== 1) return;
+  activePointerId = event.pointerId;
+  if (event.button === 1 || !props.editable) {
     drag = { type: 'pan', startPX: event.clientX, startPY: event.clientY, startPanX: props.viewport.panX, startPanY: props.viewport.panY };
     svgRef.value!.setPointerCapture(event.pointerId);
     event.preventDefault();
     return;
   }
-  if (event.button !== 0) return;
   const t = event.target as Element;
   const pc = sc(event.clientX, event.clientY);
 
@@ -960,6 +967,7 @@ function onPointerMove(event: PointerEvent) {
 }
 
 function onPointerUp(event: PointerEvent) {
+  activePointerId = null;
   if (drag.type === 'none') return;
 
   if (drag.type === 'freeLine') {
@@ -1046,6 +1054,10 @@ function onPointerUp(event: PointerEvent) {
 }
 
 function onPointerCancel(event: PointerEvent) {
+  cancelPointerInteraction(event.pointerId);
+}
+
+function cancelPointerInteraction(pointerId: number | null) {
   if (drag.type === 'freeLine') freeLineDrawPath.value = '';
   if (drag.type === 'nodeTool') clearNodeToolPreview();
   if (drag.type === 'drawing') emit('drawingCancel');
@@ -1056,17 +1068,22 @@ function onPointerCancel(event: PointerEvent) {
   isDraggingEdgeHandle.value = false;
   edgeHandleDragEdgeId.value = null;
   drag = { type: 'none' };
+  lastClickNodeId = null;
+  activePointerId = null;
 
-  if (svgRef.value?.hasPointerCapture(event.pointerId)) {
-    svgRef.value.releasePointerCapture(event.pointerId);
+  if (pointerId !== null && svgRef.value?.hasPointerCapture(pointerId)) {
+    svgRef.value.releasePointerCapture(pointerId);
   }
 }
+
+watch(() => props.editable, () => cancelPointerInteraction(activePointerId));
 
 function onWheel(event: WheelEvent) {
   const r = wrapperRef.value?.getBoundingClientRect();
   if (r) emit('canvasWheel', event, r);
 }
 function onDrop(event: DragEvent) {
+  if (!props.editable) return;
   const fl = event.dataTransfer?.getData('application/x-flowchart-freeline');
   if (fl) {
     const c = sc(event.clientX, event.clientY);

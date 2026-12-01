@@ -2,14 +2,17 @@
   <div id="app">
     <div class="toolbar">
       <span class="toolbar-title">Flowchart Demo</span>
+      <button @click="editable = !editable" class="toolbar-btn">
+        {{ editable ? '切换到浏览模式' : '切换到编辑模式' }}
+      </button>
       <button @click="loadSampleData" class="toolbar-btn">加载示例</button>
-      <button @click="clearAll" class="toolbar-btn">清空</button>
+      <button @click="clearAll" :disabled="!editable" class="toolbar-btn">清空</button>
       <span class="toolbar-info">
         节点: {{ data.nodes.length }} | 连线: {{ data.edges.length }}
       </span>
       <span v-if="selectedNodeId" class="toolbar-info"> 选中: {{ selectedNodeId }} </span>
     </div>
-    <FlowchartContainer v-model="data" :theme="'light'" :locale="'zh-CN'" :mobile="true" @node-select="onNodeSelect" @node-dbl-click="onNodeDblClick" />
+    <FlowchartContainer v-model="data" :editable="editable" :theme="'light'" :locale="'zh-CN'" :mobile="true" @node-select="onNodeSelect" @node-dbl-click="onNodeDblClick" />
   </div>
 </template>
 
@@ -19,6 +22,7 @@ import FlowchartContainer from './components/flowchart/FlowchartContainer.vue'
 import type { FlowchartData } from './components/flowchart/types/index.ts'
 
 const data = ref<FlowchartData>({ nodes: [], edges: [] })
+const editable = ref(true)
 const selectedNodeId = ref<string | null>(null)
 
 onMounted(() => {
@@ -61,10 +65,11 @@ watch(data, (newData) => {
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { width: 100%; height: 100%; overflow: hidden; }
 #app { display: flex; flex-direction: column; width: 100%; height: 100vh; }
-.toolbar { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: #333; color: #fff; font-size: 13px; flex-shrink: 0; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 16px; background: #333; color: #fff; font-size: 13px; flex-shrink: 0; }
 .toolbar-title { font-weight: 600; font-size: 14px; margin-right: 8px; }
 .toolbar-btn { padding: 4px 12px; border: 1px solid #666; border-radius: 4px; background: #444; color: #fff; font-size: 12px; cursor: pointer; transition: background 0.15s; }
-.toolbar-btn:hover { background: #555; }
+.toolbar-btn:hover:enabled { background: #555; }
+.toolbar-btn:disabled { opacity: 0.5; cursor: default; }
 .toolbar-info { color: #aaa; font-size: 12px; }
 </style>
 
