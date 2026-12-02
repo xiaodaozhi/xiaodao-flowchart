@@ -1,6 +1,6 @@
 {
   "name": "xiaodao-flowchart",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "A self-contained Vue 3 component for drawing flowcharts and diagrams directly in the browser.",
   "type": "module",
   "homepage": "https://editor.xiaodaozhi.com",
@@ -59,7 +59,7 @@
   },
   "dependencies": {
     "nanoid": "^5.1.16",
-    "colord": "^2.9.3"
+    "colord": "^2.9.4"
   },
   "devDependencies": {
     "@types/node": "^24.13.3",

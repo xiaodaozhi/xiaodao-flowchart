@@ -234,7 +234,8 @@ test('zoomed-out template drop, free-line reset and explicit text color', async 
   await p.evaluate(() => {models[0].value.nodes[0].style = {backgroundColor:'white',textColor:'#AA0000'};});
   const text = p.locator('foreignObject div').first();
   assert.equal(await text.evaluate(el=>getComputedStyle(el).color), 'rgb(170, 0, 0)');
-  for (const [background, expected] of [['white','rgb(0, 0, 0)'],['hsl(0, 0%, 5%)','rgb(255, 255, 255)'],
+  for (const [background, expected] of [['white','rgb(0, 0, 0)'],
+    ['unknown-color'.repeat(100), 'rgb(0, 0, 0)'], ['hsl(0, 0%, 5%)','rgb(255, 255, 255)'],
     ['rgba(0, 0, 0, 0.1)','rgb(0, 0, 0)']]) {
     await p.evaluate(backgroundColor => {models[0].value.nodes[0].style = {backgroundColor};}, background);
     assert.equal(await text.evaluate(el => getComputedStyle(el).color), expected);
