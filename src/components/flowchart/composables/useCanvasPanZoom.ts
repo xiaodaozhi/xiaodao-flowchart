@@ -1,32 +1,36 @@
-import { ref, unref, type Ref } from 'vue';
-import type { CanvasViewport, FlowchartNode } from '../types';
+import { computed, ref, type Ref } from 'vue';
+import type { CanvasViewport, FlowchartData } from '../types';
 import { MIN_ZOOM, MAX_ZOOM } from '../types';
-import { clamp } from '.././utils/geometry';
+import { clamp } from '../utils/geometry';
 
 const ZOOM_STEP = 1.08;
 const EDGE_PAD = 100;
 
-export function useCanvasPanZoom(nodesRef: Ref<FlowchartNode[]>) {
+export function useCanvasPanZoom(graph: Ref<FlowchartData>) {
   const viewport = ref<CanvasViewport>({ panX: 0, panY: 0, zoom: 1 });
 
-  function applyPanClamp(zoom: number, containerWidth: number, containerHeight: number) {
-    let ns: FlowchartNode[];
-    try {
-      ns = unref(nodesRef) ?? [];
-    } catch {
-      return;
-    }
-
-    if (ns.length === 0) return;
-
+  const bounds = computed(() => {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const n of ns) {
-      if (n.x < minX) minX = n.x;
-      if (n.y < minY) minY = n.y;
-      if (n.x + n.width > maxX) maxX = n.x + n.width;
-      if (n.y + n.height > maxY) maxY = n.y + n.height;
+    function include(x: number, y: number) {
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
     }
+    for (const n of graph.value.nodes) {
+      include(n.x, n.y);
+      include(n.x + n.width, n.y + n.height);
+    }
+    for (const l of graph.value.freeLines ?? []) {
+      include(l.x1, l.y1);
+      include(l.x2, l.y2);
+    }
+    return minX === Infinity ? null : { minX, minY, maxX, maxY };
+  });
 
+  function applyPanClamp(zoom: number, containerWidth: number, containerHeight: number) {
+    if (!bounds.value) return;
+    const { minX, minY, maxX, maxY } = bounds.value;
     const leftEdge = minX - EDGE_PAD;
     const rightEdge = maxX + EDGE_PAD;
     const topEdge = minY - EDGE_PAD;
@@ -70,31 +74,24 @@ export function useCanvasPanZoom(nodesRef: Ref<FlowchartNode[]>) {
     applyPanClamp(newZoom, containerRect.width, containerRect.height);
   }
 
-  function resetView(containerWidth: number, containerHeight: number) {
-    let ns: FlowchartNode[];
-    try {
-      ns = unref(nodesRef) ?? [];
-    } catch {
+  function resetView(containerWidth: number, containerHeight: number, fit = false, rendered?: DOMRect) {
+    if (!bounds.value) {
       viewport.value = { panX: 0, panY: 0, zoom: 1 };
       return;
     }
-
-    if (ns.length === 0) {
-      viewport.value = { panX: 0, panY: 0, zoom: 1 };
-      return;
+    let { minX, minY, maxX, maxY } = bounds.value;
+    if (rendered && (rendered.width || rendered.height)) {
+      minX = Math.min(minX, rendered.x);
+      minY = Math.min(minY, rendered.y);
+      maxX = Math.max(maxX, rendered.x + rendered.width);
+      maxY = Math.max(maxY, rendered.y + rendered.height);
     }
-
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const n of ns) {
-      if (n.x < minX) minX = n.x;
-      if (n.y < minY) minY = n.y;
-      if (n.x + n.width > maxX) maxX = n.x + n.width;
-      if (n.y + n.height > maxY) maxY = n.y + n.height;
-    }
-
     const centerX = (minX + maxX) / 2;
     const centerY = (minY + maxY) / 2;
-    const zoom = 1;
+    const zoom = fit ? clamp(Math.min(
+      (containerWidth - 32) / Math.max(1, maxX - minX),
+      (containerHeight - 32) / Math.max(1, maxY - minY),
+    ), MIN_ZOOM, MAX_ZOOM) : 1;
     viewport.value = {
       panX: containerWidth / 2 - centerX * zoom,
       panY: containerHeight / 2 - centerY * zoom,

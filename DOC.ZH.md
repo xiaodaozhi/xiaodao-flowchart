@@ -53,7 +53,7 @@ src/
     │   ├── useDragFromSidebar.ts   # 侧边栏拖拽/放置节点模板
     │   ├── useNodeDrag.ts          # 节点拖拽辅助（可用）
     │   ├── useNodeResize.ts        # 节点缩放辅助（可用）
-    │   └── useKeyboard.ts          # 键盘快捷键注册
+    │   └── useEdgeRoutes.ts       # 路由缓存与障碍变化检测
     ├── types/
     │   └── index.ts                # 全部类型定义 + 共享常量
     └── utils/
@@ -217,48 +217,19 @@ const BASE_GRID_SIZE = 15;
 
 | 状态 | 类型 | 归属 | 说明 |
 |---|---|---|---|
-| `internalData` | `ref<FlowchartData>` | `useFlowchartModel` | 对入参 `modelValue` 的深拷贝；渲染所用的唯一数据源 |
+| `internalData` | `shallowRef<FlowchartData>` | `useFlowchartModel` | 不可变渲染状态 |
 | `viewport` | `ref<CanvasViewport>` | `useCanvasPanZoom` | `{ panX, panY, zoom }`；相机，由滚轮、工具栏按钮、拖拽更新 |
 | `selection` | `{ selectedNodeId, selectedEdgeId, selectedFreeLineId }` | `useSelection` | 当前选择（同一时刻仅一种类型生效） |
 | `drawingState` | `ref<EdgeDrawingState \| null>` | `useEdgeDrawing` | 正在从锚点拉出的连线 |
 | `editingNodeId` | `ref<string \| null>` | `FlowchartContainer` | 正在行内编辑标签的节点 |
-| `history` | `ref<FlowchartData[]>` | `FlowchartContainer` | 撤销/重做快照栈（最多 50） |
-| `historyIndex` | `ref<number>` | `FlowchartContainer` | `history` 中的指针，其后为可重做项 |
-| `internalClipboard` | `ref<FlowchartData \| null>` | `FlowchartContainer` | 复制/剪切的内部缓冲区 |
+| `history` | `shallowRef<FlowchartData[]>` | `useFlowchartModel` | 撤销/重做快照栈（最多 50） |
+| `index` | `ref<number>` | `useFlowchartModel` | `history` 中的指针，其后为可重做项 |
 | `lineToolActive` | `ref<boolean>` | `FlowchartContainer` | 自由线绘制工具开关（Shift+点击也可触发） |
 | `selectedNodeTool` | `ref<NodeType \| null>` | `FlowchartContainer` | 侧边栏激活的节点工具（点击拖拽放置） |
 
 ### 4.2 v-model 数据同步
 
-`FlowchartContainer` 只创建一次模型：
-
-```typescript
-const model = useFlowchartModel(modelValueRef, (value) => emit('update:modelValue', value));
-```
-
-`useFlowchartModel` 把 `internalData` 保存为对入参的深拷贝，并暴露 CRUD 操作（`addNode`、`updateNode`、`removeNode`、`addEdge`、`removeEdge`、`moveNode`、`setNodePosition`、`resizeNode`、`updateNodeLabel`、`updateNodeStyle`、`addFreeLine` 等）。每个操作都遵循同一套不可变模式：
-
-```typescript
-function commit(newData: FlowchartData) {
-  internalData.value = newData;                       // 替换引用（触发响应式）
-  emit('update:modelValue', deepClone(newData));      // 交给父组件一份全新拷贝
-}
-
-function addNode(/* ... */): string {
-  const newData = deepClone(internalData.value);
-  newData.nodes.push(newNode);
-  commit(newData);                                    // 父组件拿到的是新对象，而非内部对象
-  return newNode.id;
-}
-```
-
-由此带来：
-
-- 父组件的 `FlowchartData` 永不被原地修改。
-- 模型内有一个 `watch`（`{ deep: true }`）监听 `modelValue` 的外部变更并同步回 `internalData`，因此双向绑定在正反两个方向都成立。
-- 因为载荷是普通 JSON 可序列化对象，持久化很简单：`JSON.stringify(data.value)` 即可无格式损失地往返。
-
----
+模型用浅层 ref 保存不可变图元快照。每次本地编辑替换变更项，发出新的图对象；内部快照与宿主可改写的图元分离。每个图元的计算属性跟踪宿主的响应式变更，使渲染与撤销可以复用未修改的图元。
 
 ## 5. 布局常量与坐标系
 
@@ -273,7 +244,6 @@ ZOOM_STEP        = 1.08  （每次滚轮刻度 / 工具栏点击）
 EXIT_MARGIN      = 40    （连线路由：连线离开节点后直行多远才转弯）
 NODE_PADDING     = 15    （连线路由：节点周围的障碍膨胀）
 BEND_PENALTY     = 20    （连线路由：网格搜索中每次转弯的附加代价）
-MAX_AVOIDANCE_PASSES = 80 （连线路由：局部绕行的最大迭代次数）
 ```
 
 ### 5.1 两套坐标系
@@ -329,7 +299,7 @@ snapSize     = zoom >= 10 ? 1.5
 
 ### 6.3 箭头
 
-箭头使用在画布 `<defs>` 中定义的**每色一个 `<marker>`**（每种描边颜色一个）。这规避了 iOS Safari 不支持 `fill="context-stroke"` 的限制。`FlowchartEdge` 引用 `url(#arrowhead-<hex>)`，使每条连线得到颜色正确的箭头。
+箭头使用在画布 `<defs>` 中定义的**每色一个 `<marker>`**（每种描边颜色一个）。这规避了 iOS Safari 不支持 `fill="context-stroke"` 的限制。`FlowchartEdge` 引用 `url(#<prefix>-arrow-<index>)`，使每条连线得到颜色正确的箭头。
 
 ---
 
@@ -345,10 +315,10 @@ computeOrthogonalWaypoints(
   sourceRect?: Rect, targetRect?: Rect,
 ): Point[]
 
-buildRoundedPath(points: Point[], cornerRadius: number): string   // 返回 SVG 的 `d` 字符串
+buildRoundedPath(points: Point[], cornerRadius: number, obstacles?: Rect[]): string   // 返回 SVG 的 `d` 字符串
 ```
 
-`NodeRect`（id + type + x/y/width/height）是引擎所需的最小形状；`FlowchartEdge` 传入 `allNodes`（排除两端节点），使路由能避开第三方节点。
+`NodeRect`（id + type + x/y/width/height）是引擎所需的最小形状；`useEdgeRoutes` 传入 `allNodes`（排除两端节点），使路由能避开第三方节点。
 
 ### 7.1 锚点方向
 
@@ -364,13 +334,7 @@ buildRoundedPath(points: Point[], cornerRadius: number): string   // 返回 SVG 
 
 ### 7.3 障碍规避
 
-当传入 `allNodes` 时，`avoidThirdPartyNodes` 在基础骨架上继续执行：
-
-1. 若 `findFirstBlockedSegment` 未发现受阻线段，则跳过路由。
-2. 否则先尝试全局绕行 `routeAroundAllNodes`，它在包围区域上构建**网格图**（见 7.4）并跑最短路搜索。
-3. 若全局路由失败，回退到局部迭代方案：最多 `MAX_AVOIDANCE_PASSES`（80）次，每次找到第一个受阻线段并用 `routeAroundNode` 绕开该单个节点（按行进方向从顶部/底部或左/右绕），随后 `cleanPath` 合并共线点。
-
-文字节点（`type === 'text'`）被排除在障碍之外，因此连线可以穿过注释文字。
+先从候选路径实际穿过的障碍开始建网格。将每次绕行结果与所有障碍核对，逐步加入新遇到的障碍。窄间隙依次尝试较小的留白；图形完全重叠时可能没有可行路径。文字注释不参与障碍检测。
 
 ### 7.4 网格图 + Dijkstra
 
@@ -383,7 +347,7 @@ buildRoundedPath(points: Point[], cornerRadius: number): string   // 返回 SVG 
 ### 7.5 路径清理与圆角
 
 - `cleanPath` 删除连续的重复点，并把三个及以上共线点折叠为单个转弯，使折线最小。
-- `buildRoundedPath` 输出最终的 SVG `d` 字符串。默认 `cornerRadius` 为 `8`（来自 `DEFAULT_EDGE_STYLE`），可通过 `EdgeStyle.cornerRadius` 逐连线覆盖。
+- `buildRoundedPath` 输出最终的 SVG `d` 字符串。默认 `cornerRadius` 为 `8`（来自 `DEFAULT_EDGE_STYLE`），可通过 `EdgeStyle.cornerRadius` 逐连线覆盖。 当连线设置圆角时，半径受相邻线段长度和障碍边界限制。标签位于最终折线最长的线段中间。
 
 路由结果是一个纯 `Point[]`，因此调用方只消费最终的 `d` 字符串。自定义路由可以替换 `computeOrthogonalWaypoints` / `buildRoundedPath`，而不必改动其余层次。
 
@@ -420,7 +384,7 @@ type DragState
 - 连线及其端点使用 `[data-edge-id]`、`[data-edge-handle]`。
 - 自由线使用 `[data-freeline-id]`、`[data-freeline-handle]`。
 
-这样把几何排除在事件处理之外，并复用浏览器自身的命中测试。连线重布线与连线绘制的悬停高亮使用邻近测试（`findAnchorNearPoint`，半径约 20 到 25 世界单位）。
+绘制和改接连线时，悬停高亮与松手提交共用命中结果。画布选择距指针最近且在 25 个 CSS 像素内的可用锚点。
 
 ### 8.3 鼠标
 
@@ -432,7 +396,7 @@ type DragState
 | 单击连线 | 选中连线（emit `edgeSelect`） |
 | 拖拽连线端点手柄 | 重布线到邻近锚点 |
 | 拖拽空白画布 | 平移 |
-| 中键拖拽 | 平移 |
+| 中键或右键拖拽 | 平移 |
 | 滚轮 | 以光标为锚点的缩放 |
 | 单击自由线 | 选中自由线 |
 | 拖拽自由线端点 / 整体 | 移动端点 / 整条线 |
@@ -451,13 +415,13 @@ type DragState
 | 方向键 | 以一格步进微移选中节点（`Shift` 为 4 倍） |
 | `Ctrl/Cmd + X` | 剪切选择 |
 | `Ctrl/Cmd + C` | 复制选择 |
-| `Ctrl/Cmd + V` | 粘贴（内部缓冲区优先，否则把系统剪贴板文本作为文字节点） |
+| `Ctrl/Cmd + V` | 粘贴（系统剪贴板中的图元，或将纯文本作为文字节点） |
 
-`useKeyboard` 挂载一个 `window` 的 `keydown` 监听，并在卸载时移除。`Ctrl/Cmd + Z` / `Shift + Z` / `Y` 的撤销/重做以及 `Ctrl/Cmd + X/C` 由 `FlowchartContainer` 里的第二个 `window` 监听处理，以与编辑浮层共存。
+快捷键与剪贴板事件由聚焦的画布根元素处理，文本框和输入法组合态保留原生行为。
 
 ### 8.5 触摸
 
-组件通过 Pointer Events 具备触摸能力：`onPointerDown/Move/Up` 已经统一了鼠标与触摸。容器与 SVG 上的 `touch-action: none` 阻止浏览器劫持平移/缩放手势，因此单指即可平移画布，在节点上拖拽即移动节点。当前尚未实现双指捏合缩放（滚轮缩放是唯一的缩放路径）。
+组件用 Pointer Events 统一处理鼠标和触摸。单指可平移画布或拖动节点。拖动期间，只有发起手势的指针可以移动或结束手势。触摸用户可用工具栏缩放按钮，也可选择适应全部内容。
 
 ### 8.6 上下文菜单
 
@@ -467,12 +431,7 @@ type DragState
 
 ## 9. 剪贴板协议
 
-- **复制 / 剪切**：`copySelection` 把选中的节点（含 `style`）、连线（含 `style`）或自由线快照为最小 `FlowchartData` 存入 `internalClipboard`。`cutSelection` 先复制再删除。
-- **粘贴（内部）**：`pasteClipboard` 通过 `idGenerator.generateId` 重新生成 id，把连线端点重映射到新节点 id，并把每个粘贴项整体偏移 `PASTE_OFFSET (30) * pasteCounter`，使重复粘贴呈对角线堆叠。它发出一份全新的 `FlowchartData`。
-- **粘贴（外部）**：`window` 的 `paste` 监听处理 `Ctrl/Cmd + V`。若 `internalClipboard` 为空且系统剪贴板含纯文本，文本会成为在当前视口中心新建的 `text` 节点（超过 100 字的标签被截断）。
-- **侧边栏拖拽**：节点模板也可从 `NodeSidebar` 拖出并落到画布（`@drop`），在落点的世界坐标创建节点。
-
----
+复制与剪切将单个图元写入系统剪贴板的 `application/x-xiaodao-flowchart+json`，同时提供纯文本。粘贴图元时重新分配 ID，偏移节点和自由线，并检查连线端点与重复项。无效连线会显示提示。纯文本保留空白和换行，一次更新在可见画布中心创建带标签的节点。标签编辑器使用原生文本剪贴操作。
 
 ## 10. 主题系统
 
@@ -500,28 +459,13 @@ type DragState
 
 ## 11. 响应式适配
 
-`FlowchartContainer` 接受 `width` / `height` 属性（数字像素或 CSS 字符串）。缺省时根容器使用 `width: 100%` 与 `height: 100vh`，`canvas-area` 为 `flex: 1`，使 SVG 始终填满父级。SVG 为 `width: 100%; height: 100%`，视口尺寸在挂载时及每次 `resetView` 时从 `canvasAreaRef.clientWidth/Height` 读取。当前版本没有 `ResizeObserver`；宿主尺寸变化由 flex 布局与下一次重置/缩放交互处理。
+`FlowchartContainer` 接受 `width` / `height` 属性（数字像素或 CSS 字符串）。缺省时根容器使用 `width: 100%` 与 `height: 100vh`，`canvas-area` 为 `flex: 1`，使 SVG 始终填满父级。SVG 为 `width: 100%; height: 100%`，视口尺寸在挂载时及每次 `resetView` 时从 `canvasAreaRef.clientWidth/Height` 读取。宿主尺寸变化会触发 flex 重新布局，下一次重置或缩放读取更新后的视口尺寸。
 
 ---
 
 ## 12. 撤销与重做
 
-`FlowchartContainer` 维护组件内的历史：
-
-```typescript
-const MAX_HISTORY = 50
-const history = ref<FlowchartData[]>([])
-const historyIndex = ref(-1)
-```
-
-- 一个 `watch(modelValue, …, { immediate: true, deep: true })` 在**非撤销/重做**引起的数据变更时压入一份深拷贝快照。
-- `undo()` / `redo()` 在发出恢复快照前设 `suppressHistory = true`，使随后的 `watch` 不再记录这次跳转。
-- 新编辑会丢弃当前指针之后的重做项（`history = history.slice(0, historyIndex + 1)`）。
-- `pushHistory` 在 `history.length > MAX_HISTORY` 时剔除最旧的快照。
-
-键盘：`Ctrl/Cmd + Z` 撤销，`Ctrl/Cmd + Shift + Z` 或 `Ctrl/Cmd + Y` 重做。
-
----
+模型保留最多 50 个不可变文档状态，未变图元可共享。拖动按动画帧向宿主发送位置更新，并在释放时补齐最终位置。一次拖动或调整大小占一项历史。Escape 或指针取消会恢复起点。撤销与重做发出恢复后的数据，新编辑丢弃重做分支。编辑与只读切换保留历史；更换文档键会重置交互和历史，同一文档内应保持键稳定。
 
 ## 13. 扩展点与路线图
 
@@ -564,7 +508,7 @@ const historyIndex = ref(-1)
 
 ## 14. 开发注意事项
 
-1. **不可变提交**：每次编辑都对整个 `FlowchartData` 深拷贝并发出全新对象。这简单且正确，但每次按键/拖拽帧都会分配整份拷贝；对超大图，基于 patch 或结构共享的模型可降低 GC 压力。
+1. **不可变编辑**。替换变更项并复用未修改的几何信息，历史记录与宿主可变对象分离。
 2. **单一决策者**：`FlowchartCanvas` 只发语义事件；`FlowchartContainer` 是唯一调用模型变更的地方。新增功能时请保持这一点。
 3. **先转世界坐标**：在边界处就把每个指针坐标转为世界坐标（`sc()` / `screenToCanvas`），使吸附、锚点、路由都不再依赖缩放。
 4. **用属性做命中测试**：在事件处理中优先用 `data-*` 属性与 `closest()` 而非手工几何。
@@ -578,8 +522,8 @@ const historyIndex = ref(-1)
 
 `FlowchartNode` 用原生 SVG 图元（`<rect>`、`<polygon>` 或 `<ellipse>`）绘制形状，并把**标签渲染在 `<foreignObject>` 内的 HTML `<div>` 中**。正是 `foreignObject` 实现了纯 SVG `<text>` 难以干净完成的自动换行（`word-break`、`white-space: pre-wrap`）与垂直居中。
 
-- 当 `style.backgroundColor` 缺省时，默认填充取自主题目（亮色为 `DEFAULT_COLOR = #fff`，暗色为 `theme-dark` 的默认值）。`FlowchartContainer.onPickNodeColor` 在选择默认色时清掉 `backgroundColor` / `textColor`，使主题值恢复。
-- 文字颜色用 `contrastColor(bg)` 计算，使标签在任何背景上都清晰可读。
+- 当 `style.backgroundColor` 缺省时，默认填充取自主题目（亮色为 `DEFAULT_COLOR = #fff`，暗色为 `theme-dark` 的默认值）。`FlowchartContainer.onPickNodeColor` 在选择默认色时清掉 `backgroundColor`，使主题值恢复。
+- 优先使用显式的 `style.textColor`；缺省时根据背景亮度选择黑色或白色。
 - `AnchorPoints`（4 个连接点）与 `ResizeHandles`（选中时的 8 个手柄）作为子 SVG 组渲染；其指针目标带 `data-*` 属性供画布命中测试。
 - `parallelogram` 使用 `min(15, w * 0.15)` 的斜切；`diamond` 为多边形 `(cx,top) (right,cy) (cx,bottom) (left,cy)`。
 
@@ -590,14 +534,14 @@ const historyIndex = ref(-1)
 每个节点暴露 4 个锚点（`top`、`right`、`bottom`、`left`）。`AnchorPoints` 把它们渲染为小圆点；`getAnchorDisplayPoint` 给出其屏幕位置（世界坐标，位于变换组内）用于命中测试。
 
 - **绘制新连线**：按下锚点启动 `useEdgeDrawing`（`drawingState.active`）；`onPointerMove` 更新光标世界坐标，`FlowchartCanvas` 显示从源锚点到鼠标的虚线预览；在邻近目标锚点释放时调用 `model.addEdge`，它拒绝自连接与重复连线。在空白处释放则取消。
-- **重布线已有连线**：选中连线会显示其两个端点手柄（`edge-handles-layer`）。拖拽手柄进入 `drag.type === 'edgeHandle'`；`onPointerMove` 显示虚线预览并跟踪最近锚点（`hoveredNodeId` / `hoveredAnchor`，半径约 25），`onPointerUp` 发出 `edgeReroute`，把该端点重连到新节点/锚点（绝不会连到同一连线的另一端）。
+- **重布线已有连线**：选中连线会显示其两个端点手柄（`edge-handles-layer`）。拖拽手柄进入 `drag.type === 'edgeHandle'`；`onPointerMove` 显示虚线预览并跟踪最近锚点（`hoveredNodeId` / `hoveredAnchor`，半径 25 CSS 像素），`onPointerUp` 发出 `edgeReroute`，把该端点重连到新节点/锚点（绝不会连到同一连线的另一端）。
 - 自由线没有锚点；它们通过拖拽端点手柄或线段整体来移动。
 
 ---
 
 ## 17. 自由线
 
-自由线（`FreeLine`）是不挂接节点的注释笔画。它们由直线工具（`lineToolActive`）或空白画布上的 Shift+点击拖拽创建，也可从侧边栏拖出直线模板创建。`FlowchartCanvas` 把每条线渲染为一条透明加宽的 `<line>`（命中区）+ 可见描边，选中时显示两个端点手柄。移动端点或整体会发出 `freeLineMove`，`FlowchartContainer` 把它映射到 `model.moveFreeLine`。样式（`strokeColor`、`strokeWidth`）通过 `EdgeActionBar`（与连线共用）编辑。自由线位于 `FlowchartData.freeLines`，参与 v-model、复制/粘贴与撤销/重做。
+自由线（`FreeLine`）是不挂接节点的注释笔画。它们由直线工具（`lineToolActive`）或空白画布上的 Shift+点击拖拽创建，也可从侧边栏拖出直线模板创建。`FlowchartCanvas` 把每条线渲染为一条透明加宽的 `<line>`（命中区）+ 可见描边，选中时显示两个端点手柄。移动端点或整体会发出 `freeLineMove`，`FlowchartContainer` 把它映射到 `model.updateLine`。样式（`strokeColor`、`strokeWidth`）通过 `EdgeActionBar`（与连线共用）编辑。自由线位于 `FlowchartData.freeLines`，参与 v-model、复制/粘贴与撤销/重做。
 
 ---
 
@@ -607,8 +551,8 @@ const historyIndex = ref(-1)
 
 - **滚轮缩放以光标为锚点**：`handleWheel` 通过调整 `panX/panY` 与缩放比成比例（`scale = newZoom / zoom`），使光标下的世界点保持不动。缩放被夹在 `[MIN_ZOOM=0.1, MAX_ZOOM=10]`。
 - **工具栏缩放**：`zoomAtCenter` 以视口中心缩放（工具栏放大/缩小按钮使用），同样的 `ZOOM_STEP = 1.08`。
-- **重置视图**：`resetView` 以 `zoom = 1` 把全部节点的包围盒居中。
-- **平移夹取**：`applyPanClamp` 在内容大于视口时防止内容被整块拖出屏幕（内边距 `EDGE_PAD = 100`）。它在滚轮缩放、中心缩放与重置后都会执行。
-- **拖拽平移**：`drag.type === 'pan'`（空白画布拖拽或中键）发出 `panMove`，直接写入 `viewport.panX/panY`。
+- 重置视图以 100% 居中节点与自由线。适应全部内容会读取 SVG 内容边界，将绕行连线和标签一并计入，再按允许的缩放范围适配画布。
+- **平移夹取**：`applyPanClamp` 在内容大于视口时防止内容被整块拖出屏幕（内边距 `EDGE_PAD = 100`）。滚轮和工具栏缩放后都会执行边界检查。
+- **拖拽平移**：`drag.type === 'pan'`（空白画布拖拽、中键或右键）发出 `panMove`，直接写入 `viewport.panX/panY`。
 
 所有变换都经过单一的 `<g transform="translate(panX, panY) scale(zoom)">`，因此节点、连线、自由线、手柄与文字编辑器浮层在每个缩放级别下都完美对齐。

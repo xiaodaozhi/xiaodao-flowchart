@@ -6,6 +6,10 @@
     :style="{ width: resolvedWidth, height: resolvedHeight }"
     tabindex="0"
     @pointerdown.capture="focusDiagram"
+    @keydown="onKeydown"
+    @copy="onCopyCut"
+    @cut="onCopyCut"
+    @paste="onExternalPaste"
     @drop.prevent
     @dragover.prevent
   >
@@ -14,6 +18,8 @@
       :templates="templates"
       :line-tool-active="lineToolActive"
       :selected-node-tool="selectedNodeTool"
+      @insert-node="insertNodeAtCenter"
+      @insert-line="insertLineAtCenter"
       @toggle-line-tool="toggleLineTool"
       @toggle-node-tool="toggleNodeTool"
       @node-pointer-drag-start="onSidebarNodePointerDragStart"
@@ -126,6 +132,10 @@
       class="canvas-area"
     >
       <FlowchartCanvas
+        ref="canvasRef"
+        :id-prefix="idPrefix"
+        @gesture-start="model.beginGesture"
+        @gesture-end="model.endGesture"
         :editable="editable"
         :nodes="internalData.nodes"
         :edges="internalData.edges"
@@ -148,8 +158,8 @@
         @free-line-draw="onFreeLineDraw"
         @free-line-move="onFreeLineMove"
         @node-tool-draw="onNodeToolDraw"
-        @node-drag-move="(nid, x, y) => model.setNodePosition(nid, x, y)"
-        @node-resize="(nid, x, y, w, h) => model.resizeNode(nid, x, y, w, h)"
+        @node-drag-move="(nid, x, y) => model.updateNode(nid, { x, y })"
+        @node-resize="(nid, x, y, w, h) => model.updateNode(nid, { x, y, width: w, height: h })"
         @anchor-mouse-down="onAnchorMouseDown"
         @anchor-mouse-up="onAnchorMouseUp"
         @drawing-cancel="onDrawingCancel"
@@ -162,8 +172,10 @@
         @edge-remove="onEdgeRemove"
         @edge-reroute="onEdgeReroute"
       />
+      <div v-if="notice" class="canvas-notice" role="status">{{ notice }}</div>
       <div class="canvas-toolbar">
         <button
+          type="button"
           v-if="editable"
           class="canvas-tb-btn"
           :disabled="!canUndo"
@@ -182,6 +194,7 @@
           ><path d="M3 10h10a5 5 0 0 1 0 10H9" /><polyline points="7 6 3 10 7 14" /></svg>
         </button>
         <button
+          type="button"
           v-if="editable"
           class="canvas-tb-btn"
           :disabled="!canRedo"
@@ -200,6 +213,7 @@
           ><path d="M21 10H11a5 5 0 0 0 0 10h4" /><polyline points="17 6 21 10 17 14" /></svg>
         </button>
         <button
+          type="button"
           class="canvas-tb-btn"
           :title="i18n.t('toolbar.zoomIn')"
           @click="zoomIn"
@@ -235,6 +249,7 @@
           /></svg>
         </button>
         <button
+          type="button"
           class="canvas-tb-btn"
           :title="i18n.t('toolbar.zoomOut')"
           @click="zoomOut"
@@ -265,6 +280,7 @@
           /></svg>
         </button>
         <button
+          type="button"
           class="canvas-tb-btn"
           :title="i18n.t('toolbar.resetView')"
           @click="resetCanvasView"
@@ -281,6 +297,18 @@
           ><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" /></svg>
         </button>
         <button
+          type="button"
+          class="canvas-tb-btn"
+          :title="i18n.t('toolbar.fitView')"
+          @click="fitCanvasView"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />
+            <rect x="7" y="8" width="10" height="8" rx="1" />
+          </svg>
+        </button>
+        <button
+          type="button"
           v-if="editable && (selectedNodeId !== null || selectedEdgeId !== null || selectedFreeLineId !== null)"
           class="canvas-tb-btn canvas-tb-delete"
           :title="deleteButtonTitle"
@@ -320,7 +348,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, toRef, type Ref, provide, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import { ref, computed, toRef, provide, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import type { FlowchartData, AnchorPosition, NodeType, Theme, Locale } from './types/index';
 import { GRID_SIZE } from './types/index';
 import { useFlowchartModel } from './composables/useFlowchartModel';
@@ -328,7 +356,7 @@ import { useSelection } from './composables/useSelection';
 import { useDragFromSidebar } from './composables/useDragFromSidebar';
 import { useEdgeDrawing } from './composables/useEdgeDrawing';
 import { useCanvasPanZoom } from './composables/useCanvasPanZoom';
-import { useKeyboard } from './composables/useKeyboard';
+import { clipboardType, readClipboardItem, type ClipboardItem } from './utils/clipboard';
 import { themeKey, localeKey, mobileKey } from './composables/useFlowchartContext';
 import { createI18n } from './composables/useFlowchartI18n';
 import { getAnchorDisplayPoint } from './utils/anchorUtils';
@@ -341,14 +369,16 @@ import NodeActionBar from './NodeActionBar.vue';
 import EdgeActionBar from './EdgeActionBar.vue';
 
 const props = withDefaults(defineProps<{
-  modelValue: FlowchartData;
+  modelValue?: FlowchartData;
+  documentKey?: string | number;
+  idPrefix?: string;
   editable?: boolean;
   theme?: Theme;
   locale?: Locale;
   mobile?: boolean;
   width?: string | number;
   height?: string | number;
-}>(), { editable: true });
+}>(), { editable: true, modelValue: () => ({ nodes: [], edges: [] }) });
 
 const resolvedTheme = computed(() => props.theme ?? 'light');
 const resolvedLocale = computed(() => props.locale ?? 'zh-CN');
@@ -375,14 +405,15 @@ const emit = defineEmits<{
   edgeSelect: [edgeId: string | null];
 }>();
 
-const modelValueRef = toRef(props, 'modelValue') as Ref<FlowchartData>;
-const model = useFlowchartModel(modelValueRef, (_event: string, value: FlowchartData) => {
-  emit('update:modelValue', value);
-});
+const model = useFlowchartModel(toRef(props, 'modelValue'), value => emit('update:modelValue', value),
+  computed(() => props.documentKey));
 const { internalData } = model;
 
 const selection = useSelection();
 const { selectedNodeId, selectedEdgeId, selectedFreeLineId } = selection;
+
+watch(selectedNodeId, id => emit('nodeSelect', id), { flush: 'sync' });
+watch(selectedEdgeId, id => emit('edgeSelect', id), { flush: 'sync' });
 
 const sidebar = useDragFromSidebar(model.addNode, computed(() => createI18n(resolvedLocale.value)));
 const { templates } = sidebar;
@@ -396,6 +427,14 @@ const deleteButtonTitle = computed(() => {
 const lineToolActive = ref(false);
 const selectedNodeTool = ref<NodeType | null>(null);
 const containerRef = ref<HTMLElement | null>(null);
+const canvasRef = ref<InstanceType<typeof FlowchartCanvas> | null>(null);
+const notice = ref('');
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+function showInvalidEdge() {
+  notice.value = i18n.value.t('clipboard.invalidEdge');
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { notice.value = ''; }, 3500);
+}
 const canvasAreaRef = ref<HTMLElement | null>(null);
 const sidebarNodeDrag = ref<{ nodeType: NodeType; clientX: number; clientY: number } | null>(null);
 const sidebarLineDrag = ref<{ clientX: number; clientY: number } | null>(null);
@@ -444,45 +483,10 @@ function toggleNodeTool(nodeType: NodeType) {
   if (selectedNodeTool.value) lineToolActive.value = false;
 }
 
-const panZoom = useCanvasPanZoom(computed(() => internalData.value.nodes));
+const panZoom = useCanvasPanZoom(internalData);
 const { viewport, handleWheel, zoomAtCenter, resetView } = panZoom;
 
-// ─── Undo / Redo history ──────────────────────────────────────────────────
-const MAX_HISTORY = 50;
-const history = ref<FlowchartData[]>([]);
-const historyIndex = ref(-1);
-const canUndo = computed(() => historyIndex.value > 0);
-const canRedo = computed(() => historyIndex.value < history.value.length - 1);
-
-function pushHistory(data: FlowchartData) {
-  const clone = JSON.parse(JSON.stringify(data)) as FlowchartData;
-  // Discard redo entries ahead of the current index
-  if (historyIndex.value < history.value.length - 1) {
-    history.value = history.value.slice(0, historyIndex.value + 1);
-  }
-  history.value.push(clone);
-  if (history.value.length > MAX_HISTORY) {
-    history.value.shift();
-  } else {
-    historyIndex.value++;
-  }
-}
-
-let suppressHistory = false;
-
-function undo() {
-  if (!canUndo.value) return;
-  suppressHistory = true;
-  historyIndex.value--;
-  emit('update:modelValue', JSON.parse(JSON.stringify(history.value[historyIndex.value])));
-}
-
-function redo() {
-  if (!canRedo.value) return;
-  suppressHistory = true;
-  historyIndex.value++;
-  emit('update:modelValue', JSON.parse(JSON.stringify(history.value[historyIndex.value])));
-}
+const { canUndo, canRedo, undo, redo } = model;
 
 const ZOOM_STEP = 1.08;
 
@@ -502,31 +506,15 @@ function resetCanvasView() {
   else resetView(0, 0);
 }
 
-watch(modelValueRef, (newVal) => {
-  if (suppressHistory) {
-    suppressHistory = false;
-    return;
-  }
-  if (JSON.stringify(newVal) !== JSON.stringify(history.value[historyIndex.value] ?? null)) {
-    pushHistory(newVal);
-  }
-}, { immediate: true, deep: true });
+function fitCanvasView() {
+  const el = canvasAreaRef.value;
+  if (el) resetView(el.clientWidth, el.clientHeight, true, canvasRef.value?.contentBounds());
+}
 
-function onEdgeReroute(edgeId: string, handle: 'source' | 'target', targetNodeId: string, targetAnchor: AnchorPosition) {
-  const newData = JSON.parse(JSON.stringify(internalData.value));
-  const edge = newData.edges.find((e: typeof newData.edges[number]) => e.id === edgeId);
-  if (edge) {
-    const otherNodeId = handle === 'source' ? edge.targetNodeId : edge.sourceNodeId;
-    if (targetNodeId === otherNodeId) return;
-    if (handle === 'source') {
-      edge.sourceNodeId = targetNodeId;
-      edge.sourceAnchor = targetAnchor;
-    } else {
-      edge.targetNodeId = targetNodeId;
-      edge.targetAnchor = targetAnchor;
-    }
-    emit('update:modelValue', newData);
-  }
+function onEdgeReroute(edgeId: string, handle: 'source' | 'target', nodeId: string, anchor: AnchorPosition) {
+  model.updateEdge(edgeId, handle === 'source'
+    ? { sourceNodeId: nodeId, sourceAnchor: anchor }
+    : { targetNodeId: nodeId, targetAnchor: anchor });
 }
 
 const edgeDrawing = useEdgeDrawing(model.addEdge);
@@ -550,6 +538,7 @@ const editingInfo = computed(() => {
 });
 
 function cancelEditorInteraction() {
+  canvasRef.value?.cancelInteraction();
   cancelDrawing();
   lineToolActive.value = false;
   selectedNodeTool.value = null;
@@ -560,174 +549,126 @@ function cancelEditorInteraction() {
 }
 
 watch(() => props.editable, (editable) => {
-  if (editable) return;
-  cancelEditorInteraction();
-  emit('nodeSelect', null);
-  emit('edgeSelect', null);
+  if (!editable) cancelEditorInteraction();
 });
 
-function focusDiagram() {
-  const container = containerRef.value;
-  if (container && !container.contains(document.activeElement)) {
-    container.focus({ preventScroll: true });
+watch(model.externalRevision, () => canvasRef.value?.cancelInteraction());
+watch(model.documentRevision, cancelEditorInteraction);
+watch(internalData, () => {
+  if ((selectedNodeId.value && !model.getNode(selectedNodeId.value))
+    || (selectedEdgeId.value && !model.getEdge(selectedEdgeId.value))
+    || (selectedFreeLineId.value && !model.getFreeLine(selectedFreeLineId.value))) selection.clearSelection();
+  if (editingNodeId.value && !model.getNode(editingNodeId.value)) cancelEditing();
+});
+
+function focusDiagram(event: PointerEvent) {
+  const target = event.target;
+  if (target instanceof Element && target.closest('.flowchart-container') === containerRef.value
+    && !target.closest('button, textarea, input, select, [contenteditable]')) {
+    containerRef.value?.focus({ preventScroll: true });
   }
 }
 
 function acceptsEditEvent(event: Event) {
-  if (!props.editable) return false;
-  const owner = event.target instanceof Element && event.target.closest('.flowchart-container');
-  return !owner || owner === containerRef.value;
+  const target = event.target;
+  return props.editable && !event.defaultPrevented && !editingNodeId.value && target instanceof Element
+    && target.closest('.flowchart-container') === containerRef.value
+    && !target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
 }
 
-useKeyboard({
-  Delete: handleDelete,
-  Backspace: handleDelete,
-  Escape: cancelEditorInteraction,
-  ArrowUp: (e: KeyboardEvent) => nudgeNode(e, 0, -1),
-  ArrowDown: (e: KeyboardEvent) => nudgeNode(e, 0, 1),
-  ArrowLeft: (e: KeyboardEvent) => nudgeNode(e, -1, 0),
-  ArrowRight: (e: KeyboardEvent) => nudgeNode(e, 1, 0),
-}, acceptsEditEvent);
-
-onMounted(() => {
-  window.addEventListener('keydown', onUndoRedoKeydown);
-  window.addEventListener('paste', onExternalPaste);
-  nextTick(() => {
-    const el = canvasAreaRef.value;
-    if (el) resetView(el.clientWidth, el.clientHeight);
-  });
-});
-onUnmounted(() => {
-  window.removeEventListener('keydown', onUndoRedoKeydown);
-  window.removeEventListener('paste', onExternalPaste);
-});
-
-function onUndoRedoKeydown(e: KeyboardEvent) {
-  if (!acceptsEditEvent(e)) return;
-  const mod = e.metaKey || e.ctrlKey;
-  if (!mod) return;
-  if (e.key === 'z' || e.key === 'Z') {
-    if (e.shiftKey) {
-      e.preventDefault();
-      redo();
-    } else {
-      e.preventDefault();
-      undo();
-    }
-  } else if (e.key === 'y' || e.key === 'Y') {
-    e.preventDefault();
-    redo();
-  } else if (e.key === 'x' || e.key === 'X') {
-    e.preventDefault();
-    cutSelection();
-  } else if (e.key === 'c' || e.key === 'C') {
-    e.preventDefault();
-    copySelection();
+function onKeydown(e: KeyboardEvent) {
+  if (!acceptsEditEvent(e) || e.isComposing || e.keyCode === 229 || e.altKey) return;
+  const key = e.key.toLowerCase();
+  if (e.ctrlKey || e.metaKey) {
+    if (key === 'z' && !e.shiftKey && canUndo.value) undo();
+    else if ((key === 'y' || (key === 'z' && e.shiftKey)) && canRedo.value) redo();
+    else return;
+  } else if (key === 'escape') {
+    cancelEditorInteraction();
+  } else if (key === 'delete' || key === 'backspace') {
+    if (!selectedNodeId.value && !selectedEdgeId.value && !selectedFreeLineId.value) return;
+    canvasRef.value?.cancelInteraction();
+    handleDelete();
+  } else {
+    const directions: Record<string, [number, number]> = { arrowup: [0, -1], arrowdown: [0, 1], arrowleft: [-1, 0], arrowright: [1, 0] };
+    const delta = directions[key];
+    if (!delta || !selectedNodeId.value) return;
+    nudgeNode(e, ...delta);
   }
-  // Ctrl+V is handled in the paste event listener below
-}
-
-const internalClipboard = ref<FlowchartData | null>(null);
-
-function copySelection() {
-  if (editingNodeId.value) return;
-  const nid = selection.selectedNodeId.value;
-  const eid = selection.selectedEdgeId.value;
-  const fid = selection.selectedFreeLineId.value;
-  if (!nid && !eid && !fid) return;
-
-  if (nid) {
-    const node = model.getNode(nid);
-    if (node) {
-      internalClipboard.value = { nodes: [JSON.parse(JSON.stringify(node))], edges: [] };
-    }
-  } else if (eid) {
-    const edge = model.getEdge(eid);
-    if (edge) {
-      internalClipboard.value = { nodes: [], edges: [JSON.parse(JSON.stringify(edge))] };
-    }
-  } else if (fid) {
-    const fl = model.getFreeLine(fid);
-    if (fl) {
-      internalClipboard.value = { nodes: [], edges: [], freeLines: [JSON.parse(JSON.stringify(fl))] };
-    }
-  }
-}
-
-function cutSelection() {
-  copySelection();
-  handleDelete();
-}
-
-const PASTE_OFFSET = 30;
-let pasteCounter = 0;
-
-function pasteClipboard() {
-  if (!internalClipboard.value) return;
-  pasteCounter++;
-  const offset = PASTE_OFFSET * pasteCounter;
-  const clip = internalClipboard.value;
-  const newIds = new Map<string, string>();
-
-  const newNodes = (clip.nodes ?? []).map((n) => {
-    const nid = generateId();
-    newIds.set(n.id, nid);
-    return { ...n, id: nid, x: n.x + offset, y: n.y + offset };
-  });
-  const newEdges = (clip.edges ?? []).map((e) => ({
-    ...e,
-    id: generateId(),
-    sourceNodeId: newIds.get(e.sourceNodeId) ?? e.sourceNodeId,
-    targetNodeId: newIds.get(e.targetNodeId) ?? e.targetNodeId,
-  }));
-  const newLines = (clip.freeLines ?? []).map((fl) => ({
-    ...fl,
-    id: generateId(),
-    x1: fl.x1 + offset,
-    y1: fl.y1 + offset,
-    x2: fl.x2 + offset,
-    y2: fl.y2 + offset,
-  }));
-
-  const cur = JSON.parse(JSON.stringify(internalData.value)) as FlowchartData;
-  cur.nodes.push(...newNodes);
-  cur.edges.push(...newEdges);
-  cur.freeLines = [...(cur.freeLines ?? []), ...newLines];
-  emit('update:modelValue', cur);
-}
-
-function onExternalPaste(e: ClipboardEvent) {
-  if (!acceptsEditEvent(e)) return;
-  // If we have internal clipboard content, use that (handles Ctrl+V paste of flowchart items)
-  if (internalClipboard.value) {
-    e.preventDefault();
-    pasteClipboard();
-    return;
-  }
-  // Otherwise, try to paste system clipboard text as a "text" node
-  if (editingNodeId.value) return;
-  const text = e.clipboardData?.getData('text/plain')?.trim();
-  if (!text || text.length === 0) return;
   e.preventDefault();
-  const label = text.length > 100 ? text.slice(0, 100) : text;
-  // Place the text node at the center of the current viewport
-  const container = containerRef.value;
-  if (!container) return;
-  const containerWidth = container.clientWidth;
-  const containerHeight = container.clientHeight;
-  const vp = viewport.value;
-  const cx = (containerWidth / 2 - vp.panX) / vp.zoom;
-  const cy = (containerHeight / 2 - vp.panY) / vp.zoom;
-  const w = 200;
-  const h = 40;
-  model.addNode('text', cx - w / 2, cy - h / 2, w, h);
-  // Update the label of the newly created node
-  const newData = JSON.parse(JSON.stringify(internalData.value)) as FlowchartData;
-  const newNode = newData.nodes[newData.nodes.length - 1];
-  if (newNode) {
-    newNode.label = label;
-    emit('update:modelValue', newData);
+}
+
+onMounted(() => nextTick(resetCanvasView));
+onUnmounted(() => clearTimeout(noticeTimer));
+
+function selectedItem(): ClipboardItem | null {
+  const node = selectedNodeId.value && model.getNode(selectedNodeId.value);
+  if (node) return { kind: 'node', value: node };
+  const edge = selectedEdgeId.value && model.getEdge(selectedEdgeId.value);
+  if (edge) return { kind: 'edge', value: edge };
+  const line = selectedFreeLineId.value && model.getFreeLine(selectedFreeLineId.value);
+  return line ? { kind: 'line', value: line } : null;
+}
+
+let lastPaste = '';
+let pasteCounter = 0;
+function onCopyCut(event: ClipboardEvent) {
+  if (!acceptsEditEvent(event) || !event.clipboardData) return;
+  const item = selectedItem();
+  if (!item) return;
+  event.clipboardData.setData(clipboardType, JSON.stringify(item));
+  event.clipboardData.setData('text/plain', ('label' in item.value && item.value.label) || item.value.id);
+  event.preventDefault();
+  pasteCounter = 0;
+  if (event.type === 'cut') handleDelete();
+}
+
+function canvasCenter() {
+  const el = canvasAreaRef.value!;
+  const { zoom, panX, panY } = viewport.value;
+  return { x: (el.clientWidth / 2 - panX) / zoom, y: (el.clientHeight / 2 - panY) / zoom };
+}
+
+function insertNodeAtCenter(type: NodeType) {
+  const p = canvasCenter();
+  const id = sidebar.createNodeAt(type, p.x, p.y, currentSnapSize());
+  if (id) selection.selectNode(id);
+  containerRef.value?.focus({ preventScroll: true });
+}
+
+function insertLineAtCenter() {
+  const p = canvasCenter();
+  selection.selectFreeLine(model.addFreeLine(p.x - 60, p.y, p.x + 60, p.y));
+  containerRef.value?.focus({ preventScroll: true });
+}
+
+function onExternalPaste(event: ClipboardEvent) {
+  if (!acceptsEditEvent(event) || !event.clipboardData) return;
+  const raw = event.clipboardData.getData(clipboardType);
+  const item = raw && readClipboardItem(raw);
+  if (item) {
+    pasteCounter = lastPaste === raw ? pasteCounter + 1 : 1;
+    lastPaste = raw;
+    const offset = 30 * pasteCounter;
+    if (item.kind === 'node') {
+      const n = item.value;
+      selection.selectNode(model.insertNode({ ...n, x: n.x + offset, y: n.y + offset }));
+    } else if (item.kind === 'line') {
+      const l = item.value;
+      const id = model.insertLine({ ...l, id: generateId(), x1: l.x1 + offset, x2: l.x2 + offset, y1: l.y1 + offset, y2: l.y2 + offset });
+      selection.selectFreeLine(id);
+    } else {
+      const id = model.insertEdge(item.value, item.value);
+      if (id) selection.selectEdge(id);
+      else showInvalidEdge();
+    }
+  } else {
+    const text = event.clipboardData.getData('text/plain');
+    if (!text) return;
+    const p = canvasCenter();
+    selection.selectNode(model.addNode('text', p.x - 100, p.y - 20, 200, 40, text));
   }
+  event.preventDefault();
 }
 
 function handleDelete() {
@@ -751,7 +692,7 @@ function nudgeNode(e: KeyboardEvent, dx: number, dy: number) {
   const node = model.getNode(selection.selectedNodeId.value);
   if (node) {
     const step = e.shiftKey ? GRID_SIZE * 4 : GRID_SIZE;
-    model.setNodePosition(node.id, node.x + dx * step, node.y + dy * step);
+    model.updateNode(node.id, { x: node.x + dx * step, y: node.y + dy * step });
   }
 }
 
@@ -765,7 +706,6 @@ function onNodeClick(nodeId: string) {
   if (isDrawing()) return;
   commitEditing();
   selection.selectNode(nodeId);
-  emit('nodeSelect', nodeId);
 }
 function onNodeDblClick(nodeId: string) {
   cancelEditing();
@@ -776,7 +716,6 @@ function onNodeDblClick(nodeId: string) {
 function onEdgeClick(edgeId: string) {
   if (isDrawing()) return;
   selection.selectEdge(edgeId);
-  emit('edgeSelect', edgeId);
 }
 function onFreeLineClick(freeLineId: string) {
   if (isDrawing()) return;
@@ -793,7 +732,7 @@ function onNodeToolDraw(nodeType: NodeType, x: number, y: number, width: number,
 }
 
 function onFreeLineMove(freeLineId: string, x1: number, y1: number, x2: number, y2: number) {
-  model.moveFreeLine(freeLineId, x1, y1, x2, y2);
+  model.updateLine(freeLineId, { x1, y1, x2, y2 });
 }
 
 function onAnchorMouseDown(nodeId: string, anchor: AnchorPosition) {
@@ -904,17 +843,21 @@ function onPanMove(panX: number, panY: number) {
 }
 
 function onLabelCommit(text: string) {
-  if (editingNodeId.value) model.updateNodeLabel(editingNodeId.value, text);
+  if (editingNodeId.value) model.updateNode(editingNodeId.value, { label: text });
   cancelEditing();
 }
 
 function cancelEditing() {
+  const restoreFocus = editingNodeId.value && document.activeElement?.matches('.editor-input')
+    && containerRef.value?.contains(document.activeElement);
   editingNodeId.value = null;
+  if (restoreFocus) nextTick(() => {
+    if (document.activeElement === document.body) containerRef.value?.focus({ preventScroll: true });
+  });
 }
 
 function commitEditing() {
-  if (!editingNodeId.value) return
-  ;(document.activeElement as HTMLElement)?.blur();
+  if (editingNodeId.value && document.activeElement instanceof HTMLElement) document.activeElement.blur();
 }
 
 const selectedNodeColor = computed(() => {
@@ -927,12 +870,9 @@ const selectedNodeColor = computed(() => {
 function onPickNodeColor(color: string) {
   const id = selectedNodeId.value;
   if (!id) return;
-  if (color === DEFAULT_COLOR) {
-    // Remove backgroundColor from style, let auto-computed values take over
-    model.updateNode(id, { style: { ...model.getNode(id)?.style, backgroundColor: undefined, textColor: undefined } });
-  } else {
-    model.updateNode(id, { style: { ...model.getNode(id)?.style, backgroundColor: color, textColor: undefined } });
-  }
+  const node = model.getNode(id);
+  const backgroundColor = color === DEFAULT_COLOR ? undefined : color;
+  if (node && node.style?.backgroundColor !== backgroundColor) model.updateNode(id, { style: { ...node.style, backgroundColor } });
 }
 
 function onEdgeRemove(edgeId: string) {
@@ -951,20 +891,13 @@ const selectedEdgeOrLineColor = computed(() => {
 });
 
 function onPickEdgeOrLineColor(color: string) {
+  const strokeColor = color === EDGE_DEFAULT_COLOR ? undefined : color;
   if (selectedFreeLineId.value) {
-    if (color === EDGE_DEFAULT_COLOR) {
-      model.updateFreeLineStyle(selectedFreeLineId.value, { strokeColor: undefined });
-    } else {
-      model.updateFreeLineStyle(selectedFreeLineId.value, { strokeColor: color });
-    }
-    return;
-  }
-  const id = selectedEdgeId.value;
-  if (!id) return;
-  if (color === EDGE_DEFAULT_COLOR) {
-    model.updateEdgeStyle(id, { strokeColor: undefined });
-  } else {
-    model.updateEdgeStyle(id, { strokeColor: color });
+    const line = model.getFreeLine(selectedFreeLineId.value);
+    if (line && line.style?.strokeColor !== strokeColor) model.updateLine(line.id, { style: { ...line.style, strokeColor } });
+  } else if (selectedEdgeId.value) {
+    const edge = model.getEdge(selectedEdgeId.value);
+    if (edge && edge.style?.strokeColor !== strokeColor) model.updateEdge(edge.id, { style: { ...edge.style, strokeColor } });
   }
 }
 </script>
@@ -986,6 +919,17 @@ function onPickEdgeOrLineColor(color: string) {
   position: relative;
   overflow: hidden;
 }
+
+.canvas-notice {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 6px 10px;
+  color: var(--fc-editor-text);
+  background: var(--fc-editor-bg);
+  z-index: 50;
+}
+.flowchart-container:focus-visible { outline: 2px solid var(--fc-editor-focus-border); outline-offset: -2px; }
 
 .canvas-toolbar {
   position: absolute;

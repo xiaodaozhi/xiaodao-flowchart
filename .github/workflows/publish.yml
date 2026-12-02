@@ -9,7 +9,13 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 jobs:
+  regression:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/regression.yml
+
   publish-npm:
+    needs: regression
     name: Publish to npmjs.org
     runs-on: windows-latest
     permissions:
@@ -35,6 +41,7 @@ jobs:
         run: npm publish
 
   publish-github:
+    needs: regression
     name: Publish to GitHub Packages
     runs-on: windows-latest
     permissions:

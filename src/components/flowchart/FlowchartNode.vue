@@ -59,7 +59,7 @@
         :y="node.y"
         :width="node.width"
         :height="node.height"
-        :fill="isSelected ? 'var(--fc-text-node-selected-fill)' : 'var(--fc-text-node-fill)'"
+        :fill="node.style?.backgroundColor ?? (isSelected ? 'var(--fc-text-node-selected-fill)' : 'var(--fc-text-node-fill)')"
         :stroke="isSelected ? 'var(--fc-text-node-selected-stroke)' : 'var(--fc-text-node-stroke)'"
         :stroke-width="1"
         :stroke-dasharray="'4,3'"
@@ -150,7 +150,8 @@ const resolvedBgColor = computed(() => {
 });
 
 const resolvedTextColor = computed(() => {
-  return contrastColor(resolvedBgColor.value);
+  return props.node.style?.textColor ?? contrastColor(resolvedBgColor.value,
+    currentTheme.value === 'dark' ? '#1a1a1a' : '#fafafa');
 });
 
 const skew = computed(() => Math.min(15, props.node.width * 0.15));

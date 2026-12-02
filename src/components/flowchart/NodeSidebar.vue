@@ -9,14 +9,18 @@
     >
       {{ sidebarTitle }}
     </div>
-    <div
+    <button
+      type="button"
+      :aria-label="template.label"
+      :aria-pressed="selectedNodeTool === template.type"
+      :title="template.label"
       v-for="template in templates"
       :key="template.type"
       class="sidebar-item"
       :class="{ 'tool-active': selectedNodeTool === template.type }"
       draggable="true"
       @dragstart="onDragStart($event, template.type)"
-      @click="onToggleNodeTool(template.type)"
+      @click="onToggleNodeTool($event, template.type)"
       @pointerdown="onNodePointerDown($event, template.type)"
       @pointermove="onNodePointerMove"
       @pointerup="onNodePointerUp"
@@ -94,9 +98,13 @@
         v-if="!isMobile"
         class="sidebar-label"
       >{{ template.label }}</span>
-    </div>
+    </button>
     <div class="sidebar-divider" />
-    <div
+    <button
+      type="button"
+      :aria-label="lineToolLabel"
+      :aria-pressed="lineToolActive"
+      :title="lineToolLabel"
       class="sidebar-item"
       :class="{ 'tool-active': lineToolActive }"
       draggable="true"
@@ -138,7 +146,7 @@
         v-if="!isMobile"
         class="sidebar-label"
       >{{ lineToolLabel }}</span>
-    </div>
+    </button>
   </div>
 </template>
 
@@ -156,6 +164,8 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
+  insertNode: [type: NodeType];
+  insertLine: [];
   toggleLineTool: [];
   toggleNodeTool: [nodeType: NodeType];
   nodePointerDragStart: [nodeType: NodeType, clientX: number, clientY: number];
@@ -199,7 +209,7 @@ function shouldUsePointerDrag(event: PointerEvent): boolean {
 }
 
 function onNodePointerDown(event: PointerEvent, type: NodeType) {
-  if (!shouldUsePointerDrag(event)) return;
+  if (!shouldUsePointerDrag(event) || !event.isPrimary || event.button !== 0) return;
   nodeDragPointerId = event.pointerId;
   nodeDragType = type;
   nodeDragStartX = event.clientX;
@@ -249,7 +259,8 @@ function onNodePointerCancel(event: PointerEvent) {
   emit('nodePointerDragCancel');
 }
 
-function onToggleNodeTool(type: NodeType) {
+function onToggleNodeTool(event: MouseEvent, type: NodeType) {
+  if (event.detail === 0) { emit('insertNode', type); return; }
   if (suppressNextNodeClick) {
     suppressNextNodeClick = false;
     return;
@@ -258,7 +269,8 @@ function onToggleNodeTool(type: NodeType) {
   emit('toggleNodeTool', type);
 }
 
-function onToggleLineTool() {
+function onToggleLineTool(event: MouseEvent) {
+  if (event.detail === 0) { emit('insertLine'); return; }
   if (suppressNextLineClick) {
     suppressNextLineClick = false;
     return;
@@ -273,7 +285,7 @@ function onDragStartLine(event: DragEvent) {
 }
 
 function onLinePointerDown(event: PointerEvent) {
-  if (!shouldUsePointerDrag(event)) return;
+  if (!shouldUsePointerDrag(event) || !event.isPrimary || event.button !== 0) return;
   lineDragPointerId = event.pointerId;
   lineDragStartX = event.clientX;
   lineDragStartY = event.clientY;
@@ -355,6 +367,10 @@ function onLinePointerCancel(event: PointerEvent) {
 }
 
 .sidebar-item {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -366,6 +382,8 @@ function onLinePointerCancel(event: PointerEvent) {
   touch-action: none;
   user-select: none;
 }
+
+.sidebar-item:focus-visible { outline: 2px solid var(--fc-editor-focus-border); }
 
 .sidebar-item:hover {
   background: var(--fc-sidebar-item-hover-bg);

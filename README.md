@@ -43,14 +43,14 @@ A self-contained Vue 3 component for drawing flowcharts and diagrams directly in
 - **Smart orthogonal edges**: Automatic orthogonal path routing with multi-segment polylines, node self-avoidance, and third-party node detour.
 - **Draggable edge handles**: Selected edges display draggable source/target endpoint handles for reconnecting to other nodes (re-routing).
 - **Free lines**: Draw standalone connector lines on the canvas (independent of nodes), with selectable and movable endpoints.
-- **Node sidebar**: Drag node templates from the sidebar onto the canvas to create nodes. Responsive layout (auto-collapses on mobile).
+- **Node sidebar**: Drag node templates from the sidebar onto the canvas to create nodes. Responsive layout (compact when the mobile prop is enabled).
 - **8-way resize**: 8 resize handles appear on selected nodes, with aspect-ratio constraints and minimum-size enforcement.
 - **Inline text editing**: Double-click a node to enter edit mode with multi-line text support.
 - **Preset color palettes**: 18 colors for nodes and 15 colors for edges, with automatic text-contrast calculation (black or white).
 - **Light / dark themes**: Driven by 60+ CSS custom properties (`--fc-*`). Toggle via the `theme` prop.
 - **Internationalization**: Built-in Chinese (`zh-CN`) and English (`en-US`). Switch via the `locale` prop.
-- **Undo / Redo**: Full state snapshots of the diagram data (up to 50 steps).
-- **Cut / Copy / Paste**: Internal clipboard for nodes, edges, and free lines, plus external plain-text paste (creates a text node at the viewport center).
+- **Undo / Redo**: Up to 50 structurally shared states. A drag, resize, or endpoint move takes one undo.
+- **Cut / Copy / Paste**: System clipboard format for nodes, edges, and free lines, plus external plain-text paste (creates a text node at the viewport center).
 - **`v-model` data-driven**: Single source of truth with two-way binding via the `update:modelValue` event.
 
 ### Interaction
@@ -60,7 +60,7 @@ A self-contained Vue 3 component for drawing flowcharts and diagrams directly in
 - **Connection drawing**: Drag from a node anchor to another node or anchor to create an edge; hover an edge to reveal draggable endpoint handles for re-routing.
 - **Free-line drawing**: Use the sidebar line tool to draw standalone connector lines, then drag their endpoints.
 - **Selection**: Click to select a node, edge, or free line; click the canvas to clear; use the keyboard arrows to nudge.
-- **Sidebar drag-create**: Drag node templates from the sidebar onto the canvas (responsive, auto-collapses on mobile).
+- **Sidebar drag-create**: Drag node templates from the sidebar onto the canvas (responsive, compact when the mobile prop is enabled).
 - **Keyboard shortcuts**: Undo/redo, cut/copy/paste, delete, arrow nudge (Shift accelerates 4x), and Escape to cancel.
 - **Touch and mobile**: The `mobile` prop collapses the sidebar and optimizes touch handling.
 
@@ -157,7 +157,9 @@ const data = ref<FlowchartData>({
 
 | Prop | Type | Default | Description |
 |------|------|---------|-------------|
-| `modelValue` (v-model) | `FlowchartData` | `[]` | Diagram data, bound with `v-model` (two-way). |
+| `modelValue` (v-model) | `FlowchartData` | `{ nodes: [], edges: [] }` | Diagram data, bound with `v-model` (two-way). |
+| `documentKey` | `string \| number` | — | Change this key when switching documents to reset selection and history. Keep it stable for host edits within a document. |
+| `idPrefix` | `string` | generated on mount | Unique SVG ID prefix. Supply a stable, page-unique value when rendering grids and markers on the server. |
 | `editable` | `boolean` | `true` | Set to `false` for read-only browsing with pan, zoom and reset view. Switching modes preserves the diagram and undo history. |
 | `theme` | `'light' \| 'dark'` | `'light'` | Theme mode. |
 | `locale` | `'zh-CN' \| 'en-US'` | `'zh-CN'` | Language for built-in labels. |
@@ -166,6 +168,10 @@ const data = ref<FlowchartData>({
 | `height` | `string \| number` | `100%` / `100vh` | Container height (a number means pixels). |
 
 ---
+
+Graph shortcuts apply to the focused diagram. Tab to a sidebar template and press Enter or Space to insert it at the canvas center. Reset view centers nodes and free lines at 100%. Fit diagram also includes routed edges and their labels when adjusting the zoom.
+
+Without a document key, replacing the model with a different external graph starts fresh history. In-place reactive edits are synchronized. Use a stable document key if external replacements are edits to the same document.
 
 ## Events
 
@@ -311,7 +317,7 @@ All model and style types are exported for external use.
         │   ├── useEdgeDrawing.ts        # Connection drag state machine
         │   ├── useSelection.ts          # Selection state
         │   ├── useDragFromSidebar.ts    # Sidebar node drag-create
-        │   └── useKeyboard.ts           # Keyboard shortcuts
+        │   └── useEdgeRoutes.ts         # cached geometry and obstacle invalidation
         ├── style/
         │   └── theme.css                # CSS custom properties (60+ --fc-* vars)
         └── utils/
@@ -329,7 +335,7 @@ All model and style types are exported for external use.
 - **Theme via CSS variables**: 60+ `--fc-*` custom properties are injected through `provide`/`inject`; switching the `theme` prop re-skins the whole component.
 - **i18n via `provide`/`inject`**: Built-in `zh-CN` and `en-US` maps, switched by the `locale` prop.
 - **Composition API with single-responsibility composables**: Each concern (model, selection, pan/zoom, edge drawing, keyboard) lives in its own composable sharing a small context.
-- **Undo / redo**: Full `FlowchartData` snapshots (up to 50 steps) drive history.
+- **Undo / redo**: History shares unchanged items across up to 50 states.
 - **Snap-to-grid**: The grid size adapts to the current zoom level for comfortable editing.
 
 ---
@@ -350,7 +356,7 @@ All model and style types are exported for external use.
 |------|--------|
 | `Ctrl/Cmd+C` | Copy the selection (node / edge / free line) |
 | `Ctrl/Cmd+X` | Cut the selection |
-| `Ctrl/Cmd+V` | Paste (internal clipboard, or external plain text as a text node) |
+| `Ctrl/Cmd+V` | Paste (diagram item or plain text as a text node) |
 | `Ctrl/Cmd+Z` | Undo |
 | `Ctrl/Cmd+Y` / `Ctrl/Cmd+Shift+Z` | Redo |
 
@@ -406,7 +412,7 @@ Pass `theme="dark"` for dark mode, or wrap the component and override CSS variab
 
 ### Internationalization
 
-Built-in languages: `'zh-CN'` and `'en-US'`. Pass the `locale` prop to switch; toolbar labels, tooltips, and context menus are automatically localized.
+Built-in languages: `'zh-CN'` and `'en-US'`. Pass the `locale` prop to switch; toolbar labels and tooltipss are automatically localized.
 
 ---
 
@@ -426,6 +432,15 @@ pnpm build:demo
 pnpm preview
 ```
 
+After building, run the browser regressions, packed consumer check and performance benchmarks. Set `BROWSER_ENGINE` to firefox or webkit to run another engine. Set `BROWSER_EXECUTABLE` to use a local Chromium browser.
+
+```sh
+npx playwright install chromium
+npm test
+npm run test:consumer -- 3.3.0
+npm run bench
+```
+
 ### Build Output
 
 | File | Description |
@@ -439,7 +454,7 @@ The `build:demo` script emits a standalone demo app into `dist-demo/`, which is 
 
 ### CI/CD
 
-The project includes a GitHub Actions workflow (`.github/workflows/publish.yml`) for automated publishing to npm.
+Pull requests and pushes to main run the browser and Vue consumer tests. Version tags run the same checks before publishing to npm and GitHub Packages. [Regression workflow](./.github/workflows/regression.yml) · [Publish workflow](./.github/workflows/publish.yml)
 
 ---
 

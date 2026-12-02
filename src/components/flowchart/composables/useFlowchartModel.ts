@@ -1,232 +1,232 @@
-import { ref, watch, type Ref } from 'vue';
-import type { FlowchartData, FlowchartNode, FlowchartEdge, FreeLine, FreeLineStyle, NodeType, AnchorPosition, NodeStyle, EdgeStyle } from '../types';
-import { generateId } from '.././utils/idGenerator';
+import { computed, isReactive, ref, shallowRef, toRaw, watch, type ComputedRef, type Ref } from 'vue';
+import type { AnchorPosition, FlowchartData, FlowchartEdge, FlowchartNode, FreeLine, NodeType } from '../types';
+import { MIN_NODE_WIDTH, MIN_NODE_HEIGHT } from '../types';
+import { generateId } from '../utils/idGenerator';
 
-function deepClone<T>(data: T): T {
-  return JSON.parse(JSON.stringify(data));
+type Item = FlowchartNode | FlowchartEdge | FreeLine;
+type Connection = Pick<FlowchartEdge, 'sourceNodeId' | 'sourceAnchor' | 'targetNodeId' | 'targetAnchor'>;
+
+function copy<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function sameItems<T>(a: T[] = [], b: T[] = []): boolean {
+  return a === b || (a.length === b.length && a.every((v, i) => v === b[i] || JSON.stringify(v) === JSON.stringify(b[i])));
+}
+
+function sameGraph(a: FlowchartData, b: FlowchartData) {
+  return sameItems(a.nodes, b.nodes) && sameItems(a.edges, b.edges) && sameItems(a.freeLines, b.freeLines);
 }
 
 export function useFlowchartModel(
   modelValue: Ref<FlowchartData>,
-  emit: (event: 'update:modelValue', value: FlowchartData) => void,
+  emit: (value: FlowchartData) => void,
+  documentKey: Ref<string | number | undefined>,
 ) {
-  const internalData = ref<FlowchartData>(deepClone(modelValue.value));
+  // Keep history isolated from the mutable objects supplied to the host. Vue
+  // tracks deep host edits per item, so moving one node need not clone the rest.
+  const snapshots = new WeakMap<Item, ComputedRef<Item>>();
+  const published = new WeakMap<Item, Item>();
+  const originals = new WeakMap<Item, Item>();
 
-  watch(modelValue, (newVal) => {
-    internalData.value = deepClone(newVal);
-  }, { deep: true });
-
-  function commit(newData: FlowchartData) {
-    internalData.value = newData;
-    emit('update:modelValue', deepClone(newData));
-  }
-
-  function addNode(type: NodeType, x: number, y: number, width: number, height: number): string {
-    const newNode: FlowchartNode = {
-      id: generateId(),
-      type,
-      x,
-      y,
-      width,
-      height,
-      label: '',
-      style: {},
+  function snapshot<T extends Item>(value: T): T {
+    const read = () => {
+      const cloned = copy(value);
+      // Older releases could create a zero-height text template at minimum zoom.
+      if ('type' in cloned) {
+        if (cloned.width <= 0) cloned.width = MIN_NODE_WIDTH;
+        if (cloned.height <= 0) cloned.height = MIN_NODE_HEIGHT;
+      }
+      const original = originals.get(toRaw(value));
+      if (original && JSON.stringify(original) === JSON.stringify(cloned)) return original as T;
+      if (original && published.get(original) === toRaw(value)) published.delete(original);
+      return cloned;
     };
-    const newData = deepClone(internalData.value);
-    newData.nodes.push(newNode);
-    commit(newData);
-    return newNode.id;
+    if (!isReactive(value)) return read();
+    let item = snapshots.get(value);
+    if (!item) {
+      item = computed(read);
+      snapshots.set(value, item);
+    }
+    return item.value as T;
   }
+
+  function externalItem<T extends Item>(value: T): T {
+    let item = published.get(value);
+    if (!item) {
+      item = copy(value);
+      published.set(value, item);
+      originals.set(item, value);
+    }
+    return item as T;
+  }
+
+  function mapGraph(data: FlowchartData, map: <T extends Item>(item: T) => T): FlowchartData {
+    const result = { ...data, nodes: data.nodes.map(map), edges: data.edges.map(map) };
+    if (data.freeLines) result.freeLines = data.freeLines.map(map);
+    return result;
+  }
+
+  const incoming = computed(() => mapGraph(modelValue.value, snapshot));
+  const internalData = shallowRef(incoming.value);
+  const history = shallowRef([internalData.value]);
+  const index = ref(0);
+  const canUndo = computed(() => index.value > 0);
+  const canRedo = computed(() => index.value + 1 < history.value.length);
+  let gestureStart: FlowchartData | null = null;
+  let lastEmission: FlowchartData | undefined;
+  const externalRevision = ref(0);
+  const documentRevision = ref(0);
+
+  function record(data: FlowchartData) {
+    history.value = [...history.value.slice(Math.max(0, index.value - 48), index.value + 1), data];
+    index.value = history.value.length - 1;
+  }
+
+  function publish(data: FlowchartData, restoring = false) {
+    // A host can still hold and mutate an item removed from the current document.
+    if (restoring) {
+      for (const item of [...data.nodes, ...data.edges, ...(data.freeLines ?? [])]) published.delete(item);
+    }
+    internalData.value = data;
+    lastEmission = mapGraph(data, externalItem);
+    emit(lastEmission);
+  }
+
+  function commit(data: FlowchartData) {
+    if (!gestureStart) record(data);
+    publish(data);
+  }
+
+  function beginGesture() {
+    gestureStart ??= internalData.value;
+  }
+
+  function endGesture(cancel = false) {
+    const start = gestureStart;
+    gestureStart = null;
+    if (!start || sameGraph(start, internalData.value)) return;
+    if (cancel) publish(start, true);
+    else record(internalData.value);
+  }
+
+  function undo() {
+    endGesture();
+    if (canUndo.value) publish(history.value[--index.value]!, true);
+  }
+
+  function redo() {
+    endGesture();
+    if (canRedo.value) publish(history.value[++index.value]!, true);
+  }
+
+  let previousInput = modelValue.value;
+  watch([incoming, documentKey], ([data, key], [, oldKey]) => {
+    const current = internalData.value;
+    const replacement = toRaw(modelValue.value) !== lastEmission && modelValue.value !== previousInput;
+    previousInput = modelValue.value;
+    const switched = key !== oldKey || (key === undefined && replacement);
+    if (!switched && sameGraph(current, data)) return;
+    gestureStart = null;
+    externalRevision.value++;
+    internalData.value = data;
+    if (switched) {
+      documentRevision.value++;
+      history.value = [data];
+      index.value = 0;
+    } else {
+      record(data);
+    }
+  });
+
+  const nodeMap = computed(() => new Map(internalData.value.nodes.map(n => [n.id, n])));
+  const edgeMap = computed(() => new Map(internalData.value.edges.map(e => [e.id, e])));
+  const getNode = (id: string) => nodeMap.value.get(id);
+  const getEdge = (id: string) => edgeMap.value.get(id);
+  const getFreeLine = (id: string) => internalData.value.freeLines?.find(line => line.id === id);
 
   function updateNode(id: string, changes: Partial<FlowchartNode>) {
-    const newData = deepClone(internalData.value);
-    const idx = newData.nodes.findIndex((n) => n.id === id);
-    if (idx !== -1) {
-      newData.nodes[idx] = { ...newData.nodes[idx], ...changes } as FlowchartNode;
-      commit(newData);
-    }
+    const data = internalData.value;
+    const node = getNode(id);
+    if (!node || !(Object.keys(changes) as (keyof FlowchartNode)[]).some(k => node[k] !== changes[k])) return;
+    commit({ ...data, nodes: data.nodes.map(n => n === node ? { ...n, ...changes } : n) });
+  }
+
+  function insertNode(source: Omit<FlowchartNode, 'id'>) {
+    const data = internalData.value;
+    const node = { ...source, id: generateId(),
+      width: Math.max(MIN_NODE_WIDTH, source.width), height: Math.max(MIN_NODE_HEIGHT, source.height) };
+    commit({ ...data, nodes: [...data.nodes, node] });
+    return node.id;
+  }
+
+  function addNode(type: NodeType, x: number, y: number, width: number, height: number, label = '') {
+    return insertNode({ type, x, y, width, height, label, style: {} });
   }
 
   function removeNode(id: string) {
-    const newData = deepClone(internalData.value);
-    newData.nodes = newData.nodes.filter((n) => n.id !== id);
-    newData.edges = newData.edges.filter(
-      (e) => e.sourceNodeId !== id && e.targetNodeId !== id,
-    );
-    commit(newData);
+    const data = internalData.value;
+    if (getNode(id)) commit({ ...data, nodes: data.nodes.filter(n => n.id !== id),
+      edges: data.edges.filter(e => e.sourceNodeId !== id && e.targetNodeId !== id) });
   }
 
-  function addEdge(
-    sourceNodeId: string,
-    sourceAnchor: AnchorPosition,
-    targetNodeId: string,
-    targetAnchor: AnchorPosition,
-  ): string | null {
-    const newData = deepClone(internalData.value);
-    // Prevent self-connection
-    if (sourceNodeId === targetNodeId) return null;
-    // Prevent duplicate edges
-    const exists = newData.edges.some(
-      (e) =>
-        e.sourceNodeId === sourceNodeId
-        && e.sourceAnchor === sourceAnchor
-        && e.targetNodeId === targetNodeId
-        && e.targetAnchor === targetAnchor,
-    );
-    if (exists) return null;
+  function validConnection(edge: Connection, replacing?: string) {
+    return edge.sourceNodeId !== edge.targetNodeId && getNode(edge.sourceNodeId) && getNode(edge.targetNodeId)
+      && !internalData.value.edges.some(e => e.id !== replacing && e.sourceNodeId === edge.sourceNodeId
+        && e.targetNodeId === edge.targetNodeId && e.sourceAnchor === edge.sourceAnchor && e.targetAnchor === edge.targetAnchor);
+  }
 
-    const newEdge: FlowchartEdge = {
-      id: generateId(),
-      sourceNodeId,
-      sourceAnchor,
-      targetNodeId,
-      targetAnchor,
-    };
-    newData.edges.push(newEdge);
-    commit(newData);
-    return newEdge.id;
+  function insertEdge(connection: Connection, source?: FlowchartEdge) {
+    if (!validConnection(connection)) return null;
+    const data = internalData.value;
+    const edge = { ...source, ...connection, id: generateId() };
+    commit({ ...data, edges: [...data.edges, edge] });
+    return edge.id;
+  }
+
+  function addEdge(sourceNodeId: string, sourceAnchor: AnchorPosition, targetNodeId: string, targetAnchor: AnchorPosition) {
+    return insertEdge({ sourceNodeId, sourceAnchor, targetNodeId, targetAnchor });
+  }
+
+  function updateEdge(id: string, changes: Partial<FlowchartEdge>) {
+    const data = internalData.value;
+    const edge = getEdge(id);
+    if (!edge) return;
+    if (!(Object.keys(changes) as (keyof FlowchartEdge)[]).some(k => edge[k] !== changes[k])) return;
+    const updated = { ...edge, ...changes };
+    if (('targetNodeId' in changes || 'sourceNodeId' in changes || 'sourceAnchor' in changes || 'targetAnchor' in changes)
+      && !validConnection(updated, id)) return;
+    commit({ ...data, edges: data.edges.map(e => e === edge ? updated : e) });
   }
 
   function removeEdge(id: string) {
-    const newData = deepClone(internalData.value);
-    newData.edges = newData.edges.filter((e) => e.id !== id);
-    commit(newData);
+    const data = internalData.value;
+    if (getEdge(id)) commit({ ...data, edges: data.edges.filter(e => e.id !== id) });
   }
 
-  function moveNode(id: string, dx: number, dy: number) {
-    const newData = deepClone(internalData.value);
-    const node = newData.nodes.find((n) => n.id === id);
-    if (node) {
-      node.x += dx;
-      node.y += dy;
-      commit(newData);
-    }
-  }
-
-  function setNodePosition(id: string, x: number, y: number) {
-    const newData = deepClone(internalData.value);
-    const node = newData.nodes.find((n) => n.id === id);
-    if (node) {
-      node.x = x;
-      node.y = y;
-      commit(newData);
-    }
-  }
-
-  function resizeNode(id: string, x: number, y: number, width: number, height: number) {
-    const newData = deepClone(internalData.value);
-    const node = newData.nodes.find((n) => n.id === id);
-    if (node) {
-      node.x = x;
-      node.y = y;
-      node.width = width;
-      node.height = height;
-      commit(newData);
-    }
-  }
-
-  function updateNodeLabel(id: string, label: string) {
-    updateNode(id, { label });
-  }
-
-  function updateNodeStyle(id: string, style: NodeStyle) {
-    updateNode(id, {
-      style: { ...internalData.value.nodes.find((n) => n.id === id)?.style, ...style },
-    });
-  }
-
-  function updateEdgeLabel(id: string, label: string) {
-    const newData = deepClone(internalData.value);
-    const edge = newData.edges.find((e) => e.id === id);
-    if (edge) {
-      edge.label = label;
-      commit(newData);
-    }
-  }
-
-  function updateEdgeStyle(id: string, style: EdgeStyle) {
-    const newData = deepClone(internalData.value);
-    const edge = newData.edges.find((e) => e.id === id);
-    if (edge) {
-      edge.style = { ...edge.style, ...style };
-      commit(newData);
-    }
-  }
-
-  function getNode(id: string): FlowchartNode | undefined {
-    return internalData.value.nodes.find((n) => n.id === id);
-  }
-
-  function getEdge(id: string): FlowchartEdge | undefined {
-    return internalData.value.edges.find((e) => e.id === id);
-  }
-
-  function addFreeLine(x1: number, y1: number, x2: number, y2: number): string {
-    const newData = deepClone(internalData.value);
-    const lines = newData.freeLines ?? [];
-    const line: FreeLine = { id: generateId(), x1, y1, x2, y2 };
-    newData.freeLines = [...lines, line];
-    commit(newData);
+  function insertLine(line: FreeLine) {
+    const data = internalData.value;
+    commit({ ...data, freeLines: [...(data.freeLines ?? []), line] });
     return line.id;
   }
 
+  function addFreeLine(x1: number, y1: number, x2: number, y2: number) {
+    return insertLine({ id: generateId(), x1, y1, x2, y2 });
+  }
+
+  function updateLine(id: string, changes: Partial<FreeLine>) {
+    const data = internalData.value;
+    const line = getFreeLine(id);
+    if (!line || !(Object.keys(changes) as (keyof FreeLine)[]).some(k => line[k] !== changes[k])) return;
+    commit({ ...data, freeLines: data.freeLines!.map(l => l === line ? { ...l, ...changes } : l) });
+  }
+
   function removeFreeLine(id: string) {
-    const newData = deepClone(internalData.value);
-    if (newData.freeLines) {
-      newData.freeLines = newData.freeLines.filter((fl) => fl.id !== id);
-    }
-    commit(newData);
+    const data = internalData.value;
+    if (getFreeLine(id)) commit({ ...data, freeLines: data.freeLines!.filter(l => l.id !== id) });
   }
 
-  function updateFreeLineStyle(id: string, style: FreeLineStyle) {
-    const newData = deepClone(internalData.value);
-    if (newData.freeLines) {
-      const fl = newData.freeLines.find((f) => f.id === id);
-      if (fl) {
-        fl.style = { ...fl.style, ...style };
-      }
-    }
-    commit(newData);
-  }
-
-  function getFreeLine(id: string): FreeLine | undefined {
-    return internalData.value.freeLines?.find((fl) => fl.id === id);
-  }
-
-  function moveFreeLine(id: string, x1: number, y1: number, x2: number, y2: number) {
-    const newData = deepClone(internalData.value);
-    if (newData.freeLines) {
-      const fl = newData.freeLines.find((f) => f.id === id);
-      if (fl) {
-        fl.x1 = x1;
-        fl.y1 = y1;
-        fl.x2 = x2;
-        fl.y2 = y2;
-      }
-    }
-    commit(newData);
-  }
-
-  return {
-    internalData,
-    addNode,
-    updateNode,
-    removeNode,
-    addEdge,
-    removeEdge,
-    moveNode,
-    setNodePosition,
-    resizeNode,
-    updateNodeLabel,
-    updateNodeStyle,
-    updateEdgeLabel,
-    updateEdgeStyle,
-    getNode,
-    getEdge,
-    addFreeLine,
-    removeFreeLine,
-    updateFreeLineStyle,
-    getFreeLine,
-    moveFreeLine,
-  };
+  return { internalData, externalRevision, documentRevision, canUndo, canRedo, undo, redo, beginGesture, endGesture,
+    addNode, insertNode, getNode, updateNode, removeNode, addEdge, insertEdge, getEdge, updateEdge, removeEdge,
+    addFreeLine, insertLine, getFreeLine, updateLine, removeFreeLine };
 }

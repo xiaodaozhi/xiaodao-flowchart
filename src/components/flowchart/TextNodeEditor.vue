@@ -9,8 +9,8 @@
       class="editor-input"
       :style="inputStyle"
       :rows="rows"
-      @keydown.enter.exact="commit"
-      @keydown.escape="() => $emit('cancel')"
+      @keydown.enter.exact="onEnter"
+      @keydown.escape="onEscape"
       @blur="commit"
     />
   </div>
@@ -56,6 +56,18 @@ const inputStyle = computed(() => ({
 const rows = computed(() => {
   return Math.max(1, (editText.value.match(/\n/g) || []).length + 1);
 });
+
+function onEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  commit();
+}
+
+function onEscape(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  event.stopPropagation();
+  emit('cancel');
+}
 
 function commit() {
   if (editText.value !== props.text) {

@@ -38,6 +38,7 @@ export default defineConfig(({ command, mode }) => {
         // vue is a peer dependency, do not bundle it
         external: ['vue'],
         output: {
+          exports: 'named',
           globals: {
             vue: 'Vue',
           },

@@ -33,11 +33,11 @@ export function useDragFromSidebar(
 
     const ss = snapSize ?? BASE_GRID_SIZE;
 
-    // Snap position and size to the current grid
+    // Zoom changes placement precision; template dimensions stay in world units.
     const x = snapToGrid(canvasX - template.defaultWidth / 2, ss);
     const y = snapToGrid(canvasY - template.defaultHeight / 2, ss);
-    const w = snapToGrid(template.defaultWidth, ss);
-    const h = snapToGrid(template.defaultHeight, ss);
+    const w = template.defaultWidth;
+    const h = template.defaultHeight;
 
     return addNode(nodeType, x, y, w, h);
   }

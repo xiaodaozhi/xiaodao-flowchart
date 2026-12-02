@@ -3,7 +3,6 @@ import type { Point, Rect } from './geometry';
 
 const EXIT_MARGIN = 40;
 const NODE_PADDING = 15;
-const MAX_AVOIDANCE_PASSES = 80;
 const BEND_PENALTY = 20;
 
 export interface NodeRect {
@@ -37,7 +36,10 @@ export function computeOrthogonalWaypoints(
     if (endpointRoute) points = endpointRoute;
   }
   if (allNodes && allNodes.length > 0) {
-    return avoidThirdPartyNodes(points, allNodes, excludeNodeIds ?? [], sourceAnchor, targetAnchor);
+    const endpoints: NodeRect[] = [];
+    if (sourceRect) endpoints.push({ ...sourceRect, id: 'source', type: 'endpoint' });
+    if (targetRect) endpoints.push({ ...targetRect, id: 'target', type: 'endpoint' });
+    return avoidThirdPartyNodes(points, allNodes, excludeNodeIds ?? [], sourceAnchor, targetAnchor, endpoints);
   }
   return points;
 }
@@ -196,7 +198,8 @@ function buildSafeWaypoints(
   const z = pairZone(sourceRect, targetRect);
 
   // Opposite anchors perfectly aligned → straight line
-  if (areOppositeAnchors(sourceAnchor, targetAnchor) && aligned(source, sourceAnchor, target)) {
+  const forward = (target.x - source.x) * srcDir.x + (target.y - source.y) * srcDir.y;
+  if (forward > 0 && areOppositeAnchors(sourceAnchor, targetAnchor) && aligned(source, sourceAnchor, target)) {
     paths.push(target);
     return paths;
   }
@@ -226,7 +229,13 @@ function buildSafeWaypoints(
 }
 
 function endpointZonesSafe(points: Point[], sourceRect: Rect, targetRect: Rect): boolean {
-  if (points.length < 3) return true;
+  if (points.length < 2) return false;
+  if (points.length === 2) {
+    const inside = (r: Rect) => segHits(points[0]!, points[1]!, {
+      xMin: r.x, xMax: r.x + r.width, yMin: r.y, yMax: r.y + r.height, empty: false,
+    });
+    return !inside(sourceRect) && !inside(targetRect);
+  }
 
   const sourceZone = makeZone(sourceRect);
   const targetZone = makeZone(targetRect);
@@ -491,30 +500,33 @@ function avoidThirdPartyNodes(
   excludeIds: string[],
   sourceAnchor: AnchorPosition,
   targetAnchor: AnchorPosition,
+  endpoints: NodeRect[],
 ): Point[] {
   const toAvoid = nodes.filter((n) => n.type !== 'text' && !excludeIds.includes(n.id));
   if (toAvoid.length === 0) return points;
 
-  if (!findFirstBlockedSegment(points, toAvoid)) return points;
+  if (!pathBlocked(points, toAvoid)) return points;
 
-  const globalRoute = routeAroundAllNodes(points, toAvoid, sourceAnchor, targetAnchor);
-  if (globalRoute) return globalRoute;
-
-  let result = cleanPath(points);
-  for (let pass = 0; pass < MAX_AVOIDANCE_PASSES; pass++) {
-    const hit = findFirstBlockedSegment(result, toAvoid);
-    if (!hit) return result;
-
-    const a = result[hit.segmentEndIndex - 1]!;
-    const b = result[hit.segmentEndIndex]!;
-    const detour = routeAroundNode(a, b, hit.node);
-    result = cleanPath([
-      ...result.slice(0, hit.segmentEndIndex),
-      ...detour,
-      ...result.slice(hit.segmentEndIndex + 1),
-    ]);
+  // Tight gaps can fit a line even when two padded rectangles overlap.
+  for (const clearance of [NODE_PADDING, 4, 0]) {
+    const inset = NODE_PADDING - clearance;
+    const obstacle = (n: NodeRect) => inset === 0 ? n : {
+      ...n, x: n.x + inset, y: n.y + inset, width: n.width - 2 * inset, height: n.height - 2 * inset,
+    };
+    const obstacles = toAvoid.map(obstacle);
+    const ends = endpoints.map(obstacle);
+    const nearby = new Set(obstacles.filter(node => pathBlocked(points, [node])));
+    if (!nearby.size) return points;
+    while (nearby.size) {
+      const route = routeAroundAllNodes(points, [...nearby], sourceAnchor, targetAnchor, ends);
+      if (!route) break;
+      const blockers = obstacles.filter(node => !nearby.has(node) && pathBlocked(route, [node]));
+      if (!blockers.length) return route;
+      for (const node of blockers) nearby.add(node);
+    }
   }
-  return result;
+  // Overlapping shapes may make a collision-free route impossible.
+  return points;
 }
 
 function routeAroundAllNodes(
@@ -522,17 +534,19 @@ function routeAroundAllNodes(
   nodes: NodeRect[],
   sourceAnchor: AnchorPosition,
   targetAnchor: AnchorPosition,
+  endpoints: NodeRect[],
 ): Point[] | null {
   const source = points[0]!;
   const target = points[points.length - 1]!;
-  const startExit = chooseEndpoint(source, points[1], sourceAnchor, nodes, 'source');
-  const endExit = chooseEndpoint(target, points[points.length - 2], targetAnchor, nodes, 'target');
+  const startExit = chooseEndpoint(source, points[1], sourceAnchor, endpoints[1] ? [...nodes, endpoints[1]] : nodes, 'source');
+  const endExit = chooseEndpoint(target, points[points.length - 2], targetAnchor, endpoints[0] ? [...nodes, endpoints[0]] : nodes, 'target');
 
   const prefix = startExit === source ? [] : [source];
   const suffix = endExit === target ? [] : [target];
   const endDir = endExit === target ? null : targetAnchor === 'left' || targetAnchor === 'right' ? 'v' : 'h';
-  const routed = findGridRoute(startExit, endExit, points, nodes, endDir)
-    ?? findGridRoute(startExit, endExit, points, nodes, null);
+  const obstacles = [...nodes, ...endpoints];
+  const routed = findGridRoute(startExit, endExit, points, obstacles, endDir)
+    ?? findGridRoute(startExit, endExit, points, obstacles, null);
   if (!routed) return null;
 
   return cleanPath([...prefix, ...routed, ...suffix]);
@@ -546,13 +560,16 @@ function chooseEndpoint(
   role: 'source' | 'target',
 ): Point {
   const candidates: Point[] = [];
-  if (existingExit) candidates.push(existingExit);
+
 
   const dir = getDir(anchor);
-  candidates.push({
-    x: anchorPoint.x + dir.x * EXIT_MARGIN,
-    y: anchorPoint.y + dir.y * EXIT_MARGIN,
-  });
+  if (existingExit && (dir.x ? existingExit.y === anchorPoint.y : existingExit.x === anchorPoint.x)
+    && (existingExit.x - anchorPoint.x) * dir.x + (existingExit.y - anchorPoint.y) * dir.y > 0) {
+    candidates.push(existingExit);
+  }
+  for (const margin of [EXIT_MARGIN, NODE_PADDING, 5, 1]) {
+    candidates.push({ x: anchorPoint.x + dir.x * margin, y: anchorPoint.y + dir.y * margin });
+  }
 
   for (const candidate of candidates) {
     const a = role === 'source' ? anchorPoint : candidate;
@@ -569,21 +586,21 @@ function findGridRoute(
   nodes: NodeRect[],
   endDir: 'h' | 'v' | null,
 ): Point[] | null {
-  const xs = uniqueSorted([start.x, end.x, ...basePoints.map((p) => p.x)]);
-  const ys = uniqueSorted([start.y, end.y, ...basePoints.map((p) => p.y)]);
+  const xCoords = [start.x, end.x, ...basePoints.map((p) => p.x)];
+  const yCoords = [start.y, end.y, ...basePoints.map((p) => p.y)];
 
   for (const node of nodes) {
     const bounds = paddedBounds(node);
-    xs.push(bounds.left, bounds.right);
-    ys.push(bounds.top, bounds.bottom);
+    xCoords.push(bounds.left, bounds.right);
+    yCoords.push(bounds.top, bounds.bottom);
   }
-  xs.sort((a, b) => a - b);
-  ys.sort((a, b) => a - b);
+  const xs = uniqueSorted(xCoords);
+  const ys = uniqueSorted(yCoords);
 
   const valid = new Set<string>();
   const pointByKey = new Map<string, Point>();
-  for (const x of uniqueSorted(xs)) {
-    for (const y of uniqueSorted(ys)) {
+  for (const x of xs) {
+    for (const y of ys) {
       const point = { x, y };
       if (pointBlocked(point, nodes)) continue;
       const key = pointKey(point);
@@ -597,12 +614,12 @@ function findGridRoute(
   if (!valid.has(startKey) || !valid.has(endKey)) return null;
 
   const edges = new Map<string, { key: string; dir: 'h' | 'v'; cost: number }[]>();
-  for (const y of uniqueSorted(ys)) {
-    const row = uniqueSorted(xs).map((x) => ({ x, y })).filter((p) => valid.has(pointKey(p)));
+  for (const y of ys) {
+    const row = xs.map((x) => ({ x, y })).filter((p) => valid.has(pointKey(p)));
     for (let i = 1; i < row.length; i++) addGridEdge(row[i - 1]!, row[i]!, 'h', nodes, edges);
   }
-  for (const x of uniqueSorted(xs)) {
-    const col = uniqueSorted(ys).map((y) => ({ x, y })).filter((p) => valid.has(pointKey(p)));
+  for (const x of xs) {
+    const col = ys.map((y) => ({ x, y })).filter((p) => valid.has(pointKey(p)));
     for (let i = 1; i < col.length; i++) addGridEdge(col[i - 1]!, col[i]!, 'v', nodes, edges);
   }
 
@@ -626,6 +643,38 @@ function addGridEdge(
   edges.get(bk)!.push({ key: ak, dir, cost });
 }
 
+class MinQueue<T extends { cost: number }> {
+  private items: T[] = [];
+
+  push(value: T) {
+    let i = this.items.length;
+    this.items.push(value);
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (this.items[parent]!.cost <= value.cost) break;
+      this.items[i] = this.items[parent]!;
+      i = parent;
+    }
+    this.items[i] = value;
+  }
+
+  pop(): T | undefined {
+    const first = this.items[0];
+    const last = this.items.pop();
+    if (!last || !this.items.length) return first;
+    let i = 0;
+    while (2 * i + 1 < this.items.length) {
+      let child = 2 * i + 1;
+      if (child + 1 < this.items.length && this.items[child + 1]!.cost < this.items[child]!.cost) child++;
+      if (last.cost <= this.items[child]!.cost) break;
+      this.items[i] = this.items[child]!;
+      i = child;
+    }
+    this.items[i] = last;
+    return first;
+  }
+}
+
 function runShortestPath(
   startKey: string,
   endKey: string,
@@ -639,13 +688,13 @@ function runShortestPath(
   const stateKey = (state: State) => `${state.key}|${state.dir}`;
   const dist = new Map<string, number>();
   const prev = new Map<string, string>();
-  const queue: { state: State; cost: number }[] = [{ state: { key: startKey, dir: 'start' }, cost: 0 }];
-  dist.set(stateKey(queue[0]!.state), 0);
+  const initial: State = { key: startKey, dir: 'start' };
+  const queue = new MinQueue<{ state: State; cost: number }>();
+  queue.push({ state: initial, cost: 0 });
+  dist.set(stateKey(initial), 0);
 
   let finalState: string | null = null;
-  while (queue.length > 0) {
-    queue.sort((a, b) => a.cost - b.cost);
-    const current = queue.shift()!;
+  for (let current = queue.pop(); current; current = queue.pop()) {
     const currentKey = stateKey(current.state);
     if (current.cost !== dist.get(currentKey)) continue;
     if (current.state.key === endKey && (!endDir || current.state.dir === endDir || current.state.dir === 'start')) {
@@ -675,27 +724,8 @@ function runShortestPath(
   return cleanPath(keys.map((key) => pointByKey.get(key)!));
 }
 
-interface SegmentHit {
-  node: NodeRect;
-  segmentEndIndex: number;
-  distance: number;
-}
-
-function findFirstBlockedSegment(points: Point[], nodes: NodeRect[]): SegmentHit | null {
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1]!;
-    const b = points[i]!;
-    let nearest: SegmentHit | null = null;
-    for (const node of nodes) {
-      const distance = segmentNodeHitDistance(a, b, node);
-      if (distance === null) continue;
-      if (!nearest || distance < nearest.distance) {
-        nearest = { node, segmentEndIndex: i, distance };
-      }
-    }
-    if (nearest) return nearest;
-  }
-  return null;
+function pathBlocked(points: Point[], nodes: NodeRect[]): boolean {
+  return points.some((p, i) => i > 0 && !segmentClear(points[i - 1]!, p, nodes));
 }
 
 function segmentNodeHitDistance(a: Point, b: Point, node: NodeRect): number | null {
@@ -717,39 +747,6 @@ function segmentNodeHitDistance(a: Point, b: Point, node: NodeRect): number | nu
     return Math.abs(entryY - a.y);
   }
   return null;
-}
-
-function routeAroundNode(a: Point, b: Point, node: NodeRect): Point[] {
-  const bounds = paddedBounds(node);
-  if (isHSeg(a, b)) {
-    const movingRight = b.x >= a.x;
-    const entryX = movingRight ? bounds.left : bounds.right;
-    const exitX = movingRight ? bounds.right : bounds.left;
-    const goUp = (a.y - bounds.top) <= (bounds.bottom - a.y);
-    const offY = goUp ? bounds.top : bounds.bottom;
-    return [
-      { x: entryX, y: a.y },
-      { x: entryX, y: offY },
-      { x: exitX, y: offY },
-      { x: exitX, y: a.y },
-      b,
-    ];
-  }
-  if (isVSeg(a, b)) {
-    const movingDown = b.y >= a.y;
-    const entryY = movingDown ? bounds.top : bounds.bottom;
-    const exitY = movingDown ? bounds.bottom : bounds.top;
-    const goLeft = (a.x - bounds.left) <= (bounds.right - a.x);
-    const offX = goLeft ? bounds.left : bounds.right;
-    return [
-      { x: a.x, y: entryY },
-      { x: offX, y: entryY },
-      { x: offX, y: exitY },
-      { x: a.x, y: exitY },
-      b,
-    ];
-  }
-  return [b];
 }
 
 function paddedBounds(node: NodeRect) {
@@ -786,7 +783,8 @@ function cleanPath(points: Point[]): Point[] {
       const a = simplified[simplified.length - 3]!;
       const b = simplified[simplified.length - 2]!;
       const c = simplified[simplified.length - 1]!;
-      if ((isHSeg(a, b) && isHSeg(b, c)) || (isVSeg(a, b) && isVSeg(b, c))) {
+      if ((isHSeg(a, b) && isHSeg(b, c) && (b.x - a.x) * (c.x - b.x) >= 0)
+        || (isVSeg(a, b) && isVSeg(b, c) && (b.y - a.y) * (c.y - b.y) >= 0)) {
         simplified.splice(simplified.length - 2, 1);
       } else {
         break;
@@ -817,17 +815,48 @@ function isVSeg(a: Point, b: Point): boolean {
   return Math.abs(a.x - b.x) < 0.5;
 }
 
-export function buildRoundedPath(points: Point[], _cornerRadius: number): string {
-  if (points.length === 0) return '';
-  const cleaned: Point[] = [points[0]!];
-  for (let i = 1; i < points.length; i++) {
-    const prev = cleaned[cleaned.length - 1]!;
-    if (points[i]!.x !== prev.x || points[i]!.y !== prev.y) cleaned.push(points[i]!);
+export function buildRoundedPath(points: Point[], cornerRadius: number, obstacles: Rect[] = []): string {
+  const path = cleanPath(points);
+  if (path.length < 2) return '';
+  let d = `M ${path[0]!.x} ${path[0]!.y}`;
+  for (let i = 1; i < path.length - 1; i++) {
+    const a = path[i - 1]!, b = path[i]!, c = path[i + 1]!;
+    const before = Math.hypot(a.x - b.x, a.y - b.y);
+    const after = Math.hypot(c.x - b.x, c.y - b.y);
+    let r = Math.min(cornerRadius, before / 2, after / 2);
+    // The curve stays inside the square between its two tangent points. Limit
+    // that square only when an actual shape occupies the inside of this turn.
+    const right = Math.max(a.x, c.x) > b.x;
+    const down = Math.max(a.y, c.y) > b.y;
+    for (const n of obstacles) {
+      if (right ? n.x + n.width <= b.x : n.x >= b.x) continue;
+      if (down ? n.y + n.height <= b.y : n.y >= b.y) continue;
+      const dx = right ? n.x - b.x : b.x - n.x - n.width;
+      const dy = down ? n.y - b.y : b.y - n.y - n.height;
+      r = Math.min(r, Math.max(0, dx, dy));
+    }
+    if (r > 0 && ((a.x === b.x) !== (b.x === c.x))) {
+      const x1 = b.x + (a.x - b.x) * r / before, y1 = b.y + (a.y - b.y) * r / before;
+      const x2 = b.x + (c.x - b.x) * r / after, y2 = b.y + (c.y - b.y) * r / after;
+      d += ` L ${x1} ${y1} Q ${b.x} ${b.y} ${x2} ${y2}`;
+    } else d += ` L ${b.x} ${b.y}`;
   }
-  if (cleaned.length < 2) return '';
-  let d = `M ${cleaned[0]!.x} ${cleaned[0]!.y}`;
-  for (let i = 1; i < cleaned.length; i++) d += ` L ${cleaned[i]!.x} ${cleaned[i]!.y}`;
-  return d;
+  const last = path[path.length - 1]!;
+  return `${d} L ${last.x} ${last.y}`;
+}
+
+export function routeLabelPoint(points: Point[]): Point {
+  let longest = -1;
+  let midpoint = points[0] ?? { x: 0, y: 0 };
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]!, b = points[i]!;
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (length > longest) {
+      longest = length;
+      midpoint = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    }
+  }
+  return midpoint;
 }
 
 function getDir(anchor: AnchorPosition): Point {
@@ -845,6 +874,6 @@ function areOppositeAnchors(a: AnchorPosition, b: AnchorPosition): boolean {
 }
 
 function aligned(source: Point, sourceAnchor: AnchorPosition, target: Point): boolean {
-  if (sourceAnchor === 'left' || sourceAnchor === 'right') return Math.abs(source.y - target.y) < 2;
-  return Math.abs(source.x - target.x) < 2;
+  if (sourceAnchor === 'left' || sourceAnchor === 'right') return source.y === target.y;
+  return source.x === target.x;
 }

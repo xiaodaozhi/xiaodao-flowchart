@@ -13,12 +13,13 @@
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
       @pointercancel="onPointerCancel"
+      @lostpointercapture.self="onPointerCancel"
       @wheel.prevent="onWheel"
       @contextmenu.prevent
     >
-      <defs>
+      <defs v-if="prefix">
         <pattern
-          id="mainGrid"
+          :id="prefix + '-mainGrid'"
           :width="gridScreenPx"
           :height="gridScreenPx"
           patternUnits="userSpaceOnUse"
@@ -33,7 +34,7 @@
           />
         </pattern>
         <pattern
-          id="sub2"
+          :id="prefix + '-sub2'"
           :width="gridScreenPx / 2"
           :height="gridScreenPx / 2"
           patternUnits="userSpaceOnUse"
@@ -48,7 +49,7 @@
           />
         </pattern>
         <pattern
-          id="sub5"
+          :id="prefix + '-sub5'"
           :width="gridScreenPx / 5"
           :height="gridScreenPx / 5"
           patternUnits="userSpaceOnUse"
@@ -63,7 +64,7 @@
           />
         </pattern>
         <pattern
-          id="sub10"
+          :id="prefix + '-sub10'"
           :width="gridScreenPx / 10"
           :height="gridScreenPx / 10"
           patternUnits="userSpaceOnUse"
@@ -78,7 +79,7 @@
           />
         </pattern>
         <marker
-          v-for="c in edgeMarkerColors"
+          v-for="c in markerIndexes.keys()"
           :id="arrowMarkerId(c)"
           :key="c"
           markerWidth="10"
@@ -99,41 +100,41 @@
       <rect
         width="100%"
         height="100%"
-        fill="url(#mainGrid)"
+        :fill="prefix ? `url(#${prefix}-mainGrid)` : 'none'"
       />
       <rect
         v-if="showSub2x"
         width="100%"
         height="100%"
-        fill="url(#sub2)"
+        :fill="prefix ? `url(#${prefix}-sub2)` : 'none'"
       />
       <rect
         v-if="showSub5x"
         width="100%"
         height="100%"
-        fill="url(#sub5)"
+        :fill="prefix ? `url(#${prefix}-sub5)` : 'none'"
       />
       <rect
         v-if="showSub10x"
         width="100%"
         height="100%"
-        fill="url(#sub10)"
+        :fill="prefix ? `url(#${prefix}-sub10)` : 'none'"
       />
 
       <g
+        ref="contentGroup"
         :transform="transformStr"
         :pointer-events="editable ? undefined : 'none'"
       >
         <g class="edges-layer">
           <FlowchartEdgeCmp
-            v-for="edge in validEdges"
+            v-for="{ edge, points, path } in routes.values()"
             :key="edge.id"
             :edge="edge"
-            :source-node="getNode(edge.sourceNodeId)!"
-            :target-node="getNode(edge.targetNodeId)!"
+            :points="points"
+            :path-d="path"
             :is-selected="edge.id === selectedEdgeId"
-            :all-nodes="edgeRoutingNodes"
-            @click="(eid: string) => editable && emit('edgeClick', eid)"
+            :marker-url="prefix ? 'url(#' + arrowMarkerId(edge.style?.strokeColor ?? EDGE_DEFAULT_COLOR) + ')' : undefined"
           />
           <!-- Free lines -->
           <g
@@ -239,36 +240,20 @@
             :hovered-node-id="hoveredNodeId"
           />
         </g>
-        <g class="edge-handles-layer">
-          <template
-            v-for="edge in validEdges"
-            :key="edge.id + '-handles'"
-          >
-            <g v-if="edge.id === selectedEdgeId">
-              <circle
-                :data-edge-handle="'source'"
-                :data-edge-id="edge.id"
-                :cx="getEdgeSourcePoint(edge).x"
-                :cy="getEdgeSourcePoint(edge).y"
-                r="6"
-                fill="#4A90D9"
-                stroke="#fff"
-                stroke-width="2"
-                style="cursor: grab;"
-              />
-              <circle
-                :data-edge-handle="'target'"
-                :data-edge-id="edge.id"
-                :cx="getEdgeTargetPoint(edge).x"
-                :cy="getEdgeTargetPoint(edge).y"
-                r="6"
-                fill="#4A90D9"
-                stroke="#fff"
-                stroke-width="2"
-                style="cursor: grab;"
-              />
-            </g>
-          </template>
+        <g v-if="selectedRoute" class="edge-handles-layer">
+          <circle
+            v-for="handle in edgeHandles"
+            :key="handle.side"
+            :data-edge-handle="handle.side"
+            :data-edge-id="selectedRoute.edge.id"
+            :cx="handle.point.x"
+            :cy="handle.point.y"
+            r="6"
+            fill="#4A90D9"
+            stroke="#fff"
+            stroke-width="2"
+            style="cursor: grab;"
+          />
         </g>
         <path
           v-if="tempEdgePath"
@@ -354,7 +339,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import './style/theme.css';
 import type { FlowchartNode, FlowchartEdge, FreeLine, CanvasViewport, EdgeDrawingState, AnchorPosition, ResizeHandleId, NodeType } from './types/index';
 import { MIN_NODE_WIDTH, MIN_NODE_HEIGHT } from './types';
@@ -363,6 +348,8 @@ import { computeOrthogonalWaypoints, buildRoundedPath } from './utils/edgeRoutin
 import { snapToGrid } from './utils/geometry';
 import { EDGE_DEFAULT_COLOR } from './utils/colorUtils';
 import { useFlowchartContext } from './composables/useFlowchartContext';
+import { generateId } from './utils/idGenerator';
+import { useEdgeRoutes } from './composables/useEdgeRoutes';
 import FlowchartEdgeCmp from './FlowchartEdge.vue';
 import FlowchartNodeCmp from './FlowchartNode.vue';
 import TextNodeEditorCmp from './TextNodeEditor.vue';
@@ -373,6 +360,7 @@ const BASE = 15;
 
 const props = defineProps<{
   editable: boolean;
+  idPrefix?: string;
   nodes: FlowchartNode[]; edges: FlowchartEdge[]; freeLines: FreeLine[]; viewport: CanvasViewport;
   selectedNodeId: string | null; selectedEdgeId: string | null; selectedFreeLineId: string | null;
   lineToolActive: boolean;
@@ -418,19 +406,20 @@ const gridDotStrong = computed(() => currentTheme.value === 'dark' ? '#555' : '#
 const gridDotWeak = computed(() => currentTheme.value === 'dark' ? '#444' : '#D0D0D0');
 
 // Per-color arrowhead markers (iOS Safari does not support fill="context-stroke")
-const edgeMarkerColors = computed(() => {
-  const set = new Set<string>([EDGE_DEFAULT_COLOR]);
-  for (const e of props.edges) {
-    const c = e.style?.strokeColor ?? EDGE_DEFAULT_COLOR;
-    set.add(c);
+const markerIndexes = computed(() => {
+  const colors = new Map([[EDGE_DEFAULT_COLOR, 0]]);
+  for (const edge of props.edges) {
+    const color = edge.style?.strokeColor ?? EDGE_DEFAULT_COLOR;
+    if (!colors.has(color)) colors.set(color, colors.size);
   }
-  return Array.from(set);
+  return colors;
 });
+const localPrefix = ref('');
+onMounted(() => { localPrefix.value = 'fc-' + generateId(); });
+const prefix = computed(() => props.idPrefix || localPrefix.value);
 function arrowMarkerId(color: string): string {
-  return `arrowhead-${color.replace('#', '')}`;
+  return `${prefix.value}-arrow-${markerIndexes.value.get(color)}`;
 }
-
-// --- everything below is unchanged from the original ---
 
 type DragState
   = | { type: 'none' }
@@ -446,6 +435,7 @@ type DragState
     | { type: 'freeLineMove'; freeLineId: string; startX1: number; startY1: number; startX2: number; startY2: number; startPX: number; startPY: number };
 
 const emit = defineEmits<{
+  gestureStart: []; gestureEnd: [cancel?: boolean];
   canvasClick: []; nodeClick: [nodeId: string]; nodeDblClick: [nodeId: string];
   edgeClick: [edgeId: string];
   freeLineClick: [freeLineId: string];
@@ -465,6 +455,7 @@ const emit = defineEmits<{
 }>();
 
 const svgRef = ref<SVGSVGElement | null>(null);
+const contentGroup = ref<SVGGElement | null>(null);
 const wrapperRef = ref<HTMLElement | null>(null);
 const hoveredNodeId = ref<string | null>(null);
 const hoveredAnchor = ref<AnchorPosition | null>(null);
@@ -492,11 +483,7 @@ const cursorStyle = computed(() => {
 });
 
 const transformStr = computed(() => `translate(${props.viewport.panX}, ${props.viewport.panY}) scale(${props.viewport.zoom})`);
-const validEdges = computed(() => props.edges.filter((e) => getNode(e.sourceNodeId) && getNode(e.targetNodeId)));
-
-const edgeRoutingNodes = computed(() =>
-  props.nodes.map((n) => ({ id: n.id, type: n.type, x: n.x, y: n.y, width: n.width, height: n.height })),
-);
+const { nodeMap, routes } = useEdgeRoutes(props);
 
 const nodeToolDiamondPoints = computed(() => {
   const x = nodeToolDrawX.value;
@@ -516,16 +503,17 @@ const nodeToolParallelogramPoints = computed(() => {
 });
 
 function getNode(id: string): FlowchartNode | undefined {
-  return props.nodes.find((n) => n.id === id);
+  return nodeMap.value.get(id);
 }
-function getEdgeSourcePoint(edge: FlowchartEdge) {
-  const n = getNode(edge.sourceNodeId);
-  return n ? getAnchorPoint(n, edge.sourceAnchor) : { x: 0, y: 0 };
-}
-function getEdgeTargetPoint(edge: FlowchartEdge) {
-  const n = getNode(edge.targetNodeId);
-  return n ? getAnchorPoint(n, edge.targetAnchor) : { x: 0, y: 0 };
-}
+const selectedRoute = computed(() => props.selectedEdgeId ? routes.value.get(props.selectedEdgeId) : undefined);
+const edgeHandles = computed(() => {
+  const route = selectedRoute.value;
+  if (!route) return [];
+  return [
+    { side: 'source', point: getAnchorPoint(route.source, route.edge.sourceAnchor) },
+    { side: 'target', point: getAnchorPoint(route.target, route.edge.targetAnchor) },
+  ];
+});
 function shouldShowAnchors(nodeId: string): boolean {
   if (nodeId === props.selectedNodeId) return true;
   if (props.drawingState?.active && nodeId !== props.drawingState.sourceNodeId) return true;
@@ -561,6 +549,7 @@ const drawingArrowHead = computed(() => {
 
 let drag: DragState = { type: 'none' };
 let activePointerId: number | null = null;
+let lastClientX = 0, lastClientY = 0;
 const MIN_DRAG = 3;
 let lastClickNodeId: string | null = null;
 let lastClickTime = 0;
@@ -572,14 +561,21 @@ function sc(sx: number, sy: number) {
   return { x: (sx - r.left - props.viewport.panX) / props.viewport.zoom, y: (sy - r.top - props.viewport.panY) / props.viewport.zoom };
 }
 
-function findAnchorNearPoint(nodeId: string, px: number, py: number): AnchorPosition | null {
-  const n = getNode(nodeId);
-  if (!n) return null;
-  for (const a of ['top', 'right', 'bottom', 'left'] as AnchorPosition[]) {
-    const p = getAnchorDisplayPoint(n, a);
-    if (Math.hypot(px - p.x, py - p.y) < 20) return a;
+function nearestAnchor(point: { x: number; y: number }, exclude?: string | null) {
+  let nodeId: string | null = null, anchor: AnchorPosition | null = null;
+  let distance = 25 / props.viewport.zoom;
+  for (const node of props.nodes) {
+    if (node.id === exclude) continue;
+    for (const side of ['top', 'right', 'bottom', 'left'] as const) {
+      const p = getAnchorDisplayPoint(node, side);
+      const d = Math.hypot(point.x - p.x, point.y - p.y);
+      if (d >= distance) continue;
+      distance = d;
+      nodeId = node.id;
+      anchor = side;
+    }
   }
-  return null;
+  return { nodeId, anchor };
 }
 
 function updateNodeToolPreview(startX: number, startY: number, endX: number, endY: number) {
@@ -600,9 +596,11 @@ function clearNodeToolPreview() {
 }
 
 function onPointerDown(event: PointerEvent) {
-  if (event.button !== 0 && event.button !== 1) return;
+  if (activePointerId !== null || ![0, 1, 2].includes(event.button)) return;
   activePointerId = event.pointerId;
-  if (event.button === 1 || !props.editable) {
+  lastClientX = event.clientX;
+  lastClientY = event.clientY;
+  if (event.button !== 0 || !props.editable) {
     drag = { type: 'pan', startPX: event.clientX, startPY: event.clientY, startPanX: props.viewport.panX, startPanY: props.viewport.panY };
     svgRef.value!.setPointerCapture(event.pointerId);
     event.preventDefault();
@@ -612,21 +610,10 @@ function onPointerDown(event: PointerEvent) {
   const pc = sc(event.clientX, event.clientY);
 
   if (props.drawingState?.active) {
-    for (const n of props.nodes) {
-      if (n.id === props.drawingState.sourceNodeId) continue;
-      const a = findAnchorNearPoint(n.id, pc.x, pc.y);
-      if (a) {
-        emit('anchorMouseUp', n.id, a);
-        drag = { type: 'none' };
-        hoveredNodeId.value = null;
-        hoveredAnchor.value = null;
-        return;
-      }
-    }
-    emit('drawingCancel');
-    drag = { type: 'none' };
-    hoveredNodeId.value = null;
-    hoveredAnchor.value = null;
+    const hit = nearestAnchor(pc, props.drawingState.sourceNodeId);
+    if (hit.nodeId && hit.anchor) emit('anchorMouseUp', hit.nodeId, hit.anchor);
+    else emit('drawingCancel');
+    cancelPointerInteraction(activePointerId);
     return;
   }
 
@@ -646,6 +633,7 @@ function onPointerDown(event: PointerEvent) {
   const eg = t.closest('[data-edge-id]');
   if (eg) {
     const eid = eg.getAttribute('data-edge-id')!;
+    activePointerId = null;
     emit('edgeClick', eid);
     event.preventDefault();
     return;
@@ -658,6 +646,7 @@ function onPointerDown(event: PointerEvent) {
     const line = props.freeLines.find((l) => l.id === flid);
     if (line) {
       emit('freeLineClick', flid);
+      emit('gestureStart');
       drag = {
         type: 'freeLineEndpoint',
         freeLineId: flid,
@@ -682,6 +671,7 @@ function onPointerDown(event: PointerEvent) {
       emit('freeLineClick', flid);
       const mx = snapToGrid(pc.x, snapSize.value);
       const my = snapToGrid(pc.y, snapSize.value);
+      emit('gestureStart');
       drag = {
         type: 'freeLineMove',
         freeLineId: flid,
@@ -700,6 +690,7 @@ function onPointerDown(event: PointerEvent) {
     const hid = hel.getAttribute('data-handle-id')! as ResizeHandleId;
     const nid = t.closest('[data-node-id]')!.getAttribute('data-node-id')!;
     const n = getNode(nid)!;
+    emit('gestureStart');
     drag = {
       type: 'resize',
       nodeId: nid,
@@ -732,6 +723,7 @@ function onPointerDown(event: PointerEvent) {
     const nid = ng.getAttribute('data-node-id')!;
     const now = Date.now();
     if (lastClickNodeId === nid && now - lastClickTime < DBL) {
+      activePointerId = null;
       emit('nodeDblClick', nid);
       lastClickNodeId = null;
       lastClickTime = 0;
@@ -741,6 +733,7 @@ function onPointerDown(event: PointerEvent) {
     lastClickNodeId = nid;
     lastClickTime = now;
     emit('nodeClick', nid);
+    if (event.isTrusted) svgRef.value?.setPointerCapture(event.pointerId);
     drag = { type: 'clickPending', nodeId: nid, startPX: event.clientX, startPY: event.clientY };
     event.preventDefault();
     return;
@@ -778,9 +771,29 @@ function onPointerDown(event: PointerEvent) {
   event.preventDefault();
 }
 
+let frame = 0;
+let pendingMove: PointerEvent | null = null;
 function onPointerMove(event: PointerEvent) {
+  if (event.pointerId !== activePointerId || drag.type === 'none') return;
+  event.preventDefault();
+  pendingMove = event;
+  if (!frame) frame = requestAnimationFrame(() => {
+    frame = 0;
+    if (pendingMove) applyMove(pendingMove);
+    pendingMove = null;
+  });
+}
+
+function clearPendingMove() {
+  if (frame) cancelAnimationFrame(frame);
+  frame = 0;
+  pendingMove = null;
+}
+
+function applyMove(event: PointerEvent) {
+  lastClientX = event.clientX;
+  lastClientY = event.clientY;
   const pc = sc(event.clientX, event.clientY);
-  if (drag.type !== 'none' || props.drawingState?.active) event.preventDefault();
 
   if (drag.type === 'freeLine') {
     const ex = snapToGrid(pc.x, snapSize.value);
@@ -829,25 +842,11 @@ function onPointerMove(event: PointerEvent) {
   if (drag.type === 'edgeHandle') {
     const edgeId = drag.edgeId;
     const handle = drag.handle;
-    let bn: string | null = null, ba: AnchorPosition | null = null, bd = Infinity;
-    for (const n of props.nodes) {
-      if (props.edges.find((e) => e.id === edgeId) && (n.id === props.edges.find((e) => e.id === edgeId)!.sourceNodeId || n.id === props.edges.find((e) => e.id === edgeId)!.targetNodeId)) {
-        // Check if the other endpoint is anchored to this node; don't restrict further
-      }
-      for (const a of ['top', 'right', 'bottom', 'left'] as AnchorPosition[]) {
-        const p = getAnchorDisplayPoint(n, a);
-        const d = Math.hypot(pc.x - p.x, pc.y - p.y);
-        if (d < 25 && d < bd) {
-          bd = d;
-          bn = n.id;
-          ba = a;
-        }
-      }
-    }
+    const edge = props.edges.find(e => e.id === edgeId);
+    const fixedId = handle === 'source' ? edge?.targetNodeId : edge?.sourceNodeId;
+    const { nodeId: bn, anchor: ba } = nearestAnchor(pc, fixedId);
     hoveredNodeId.value = bn;
     hoveredAnchor.value = ba;
-    // Draw temp edge path: always show dashed line following mouse
-    const edge = props.edges.find((e) => e.id === edgeId);
     if (edge) {
       const fixedNode = getNode(handle === 'source' ? edge.targetNodeId : edge.sourceNodeId);
       const fixedAnchor = handle === 'source' ? edge.targetAnchor : edge.sourceAnchor;
@@ -863,29 +862,18 @@ function onPointerMove(event: PointerEvent) {
 
   if (drag.type === 'clickPending') {
     if (Math.abs(event.clientX - drag.startPX) < MIN_DRAG && Math.abs(event.clientY - drag.startPY) < MIN_DRAG) return;
-    const n = getNode(drag.nodeId)!;
+    const n = getNode(drag.nodeId);
+    if (!n) { cancelPointerInteraction(activePointerId); return; }
+    emit('gestureStart');
     drag = { type: 'node', nodeId: drag.nodeId, startNX: n.x, startNY: n.y, startPX: drag.startPX, startPY: drag.startPY };
-    svgRef.value!.setPointerCapture(event.pointerId);
   }
 
   if (props.drawingState?.active || drag.type === 'drawing') {
     emit('drawingUpdate', pc.x, pc.y);
     const sid = props.drawingState?.sourceNodeId ?? (drag.type === 'drawing' ? drag.sourceNodeId : null);
-    let bn: string | null = null, ba: AnchorPosition | null = null, bd = Infinity;
-    for (const n of props.nodes) {
-      if (n.id === sid) continue;
-      for (const a of ['top', 'right', 'bottom', 'left'] as AnchorPosition[]) {
-        const p = getAnchorDisplayPoint(n, a);
-        const d = Math.hypot(pc.x - p.x, pc.y - p.y);
-        if (d < 25 && d < bd) {
-          bd = d;
-          bn = n.id;
-          ba = a;
-        }
-      }
-    }
-    hoveredNodeId.value = bn;
-    hoveredAnchor.value = ba;
+    const hit = nearestAnchor(pc, sid);
+    hoveredNodeId.value = hit.nodeId;
+    hoveredAnchor.value = hit.anchor;
     return;
   }
 
@@ -967,7 +955,11 @@ function onPointerMove(event: PointerEvent) {
 }
 
 function onPointerUp(event: PointerEvent) {
+  if (event.pointerId !== activePointerId) return;
+  if (event.clientX !== lastClientX || event.clientY !== lastClientY) applyMove(event);
+  clearPendingMove();
   activePointerId = null;
+  emit('gestureEnd');
   if (drag.type === 'none') return;
 
   if (drag.type === 'freeLine') {
@@ -1029,19 +1021,9 @@ function onPointerUp(event: PointerEvent) {
 
   if (drag.type === 'drawing') {
     const pc = sc(event.clientX, event.clientY);
-    for (const n of props.nodes) {
-      if (n.id === drag.sourceNodeId) continue;
-      const a = findAnchorNearPoint(n.id, pc.x, pc.y);
-      if (a) {
-        emit('anchorMouseUp', n.id, a);
-        drag = { type: 'none' };
-        hoveredNodeId.value = null;
-        hoveredAnchor.value = null;
-        svgRef.value?.releasePointerCapture(event.pointerId);
-        return;
-      }
-    }
-    emit('drawingCancel');
+    const hit = nearestAnchor(pc, drag.sourceNodeId);
+    if (hit.nodeId && hit.anchor) emit('anchorMouseUp', hit.nodeId, hit.anchor);
+    else emit('drawingCancel');
     drag = { type: 'none' };
     hoveredNodeId.value = null;
     hoveredAnchor.value = null;
@@ -1054,10 +1036,12 @@ function onPointerUp(event: PointerEvent) {
 }
 
 function onPointerCancel(event: PointerEvent) {
-  cancelPointerInteraction(event.pointerId);
+  if (event.pointerId === activePointerId) cancelPointerInteraction(event.pointerId);
 }
 
 function cancelPointerInteraction(pointerId: number | null) {
+  clearPendingMove();
+  emit('gestureEnd', true);
   if (drag.type === 'freeLine') freeLineDrawPath.value = '';
   if (drag.type === 'nodeTool') clearNodeToolPreview();
   if (drag.type === 'drawing') emit('drawingCancel');
@@ -1076,7 +1060,10 @@ function cancelPointerInteraction(pointerId: number | null) {
   }
 }
 
-watch(() => props.editable, () => cancelPointerInteraction(activePointerId));
+function cancelInteraction() { cancelPointerInteraction(activePointerId); }
+defineExpose({ cancelInteraction, contentBounds: () => contentGroup.value?.getBBox() });
+watch(() => props.editable, cancelInteraction);
+onUnmounted(clearPendingMove);
 
 function onWheel(event: WheelEvent) {
   const r = wrapperRef.value?.getBoundingClientRect();

@@ -1,3 +1,8 @@
+import { colord, extend } from 'colord';
+import namesPlugin from 'colord/plugins/names';
+
+extend([namesPlugin]);
+
 /** 10 preset colors */
 export const PRESET_COLORS = [
   '#FFFFFF', '#F8BBD0', '#E1BEE7', '#D1C4E9', '#C5CAE9',
@@ -60,14 +65,14 @@ export const EDGE_COLOR_NAMES: Record<string, string> = {
 export const EDGE_DEFAULT_COLOR = '#555555';
 
 /** Decide text color (black or white) based on background luminance. */
-export function contrastColor(hex: string): string {
-  // Normalize shorthand hex (#fff → #ffffff)
-  const full = hex.length === 4
-    ? `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`
-    : hex;
-  const r = parseInt(full.slice(1, 3), 16);
-  const g = parseInt(full.slice(3, 5), 16);
-  const b = parseInt(full.slice(5, 7), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.55 ? '#000000' : '#FFFFFF';
+export function contrastColor(background: string, backdrop = '#fff'): string {
+  const color = colord(background);
+  const base = colord(backdrop).toRgb();
+  const { r, g, b, a } = color.isValid() ? color.toRgb() : base;
+  const linear = (channel: number, under: number) => {
+    const c = (channel * a + under * (1 - a)) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * linear(r, base.r) + 0.7152 * linear(g, base.g) + 0.0722 * linear(b, base.b);
+  return luminance > 0.179 ? '#000000' : '#FFFFFF';
 }

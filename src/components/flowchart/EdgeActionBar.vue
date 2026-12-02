@@ -11,7 +11,10 @@
       >
         <!-- Left scroll arrow -->
         <button
+          type="button"
           class="scroll-arrow scroll-left"
+          :aria-label="i18n.t('colors.previous')"
+          :disabled="!showLeftArrow"
           :class="{ invisible: !showLeftArrow }"
           @click="scrollColors(-1)"
         >
@@ -35,9 +38,11 @@
         >
           <div class="color-row">
             <button
+              type="button"
               v-for="c in colors"
               :key="c"
               class="color-btn"
+              :aria-pressed="c === activeColor"
               :class="{ 'active': c === activeColor, 'is-default': c === defaultColor }"
               :style="{ backgroundColor: c }"
               :title="c === defaultColor ? i18n.colorName(c, true) : i18n.colorName(c, false)"
@@ -48,7 +53,10 @@
 
         <!-- Right scroll arrow -->
         <button
+          type="button"
           class="scroll-arrow scroll-right"
+          :aria-label="i18n.t('colors.next')"
+          :disabled="!showRightArrow"
           :class="{ invisible: !showRightArrow }"
           @click="scrollColors(1)"
         >
@@ -70,7 +78,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from 'vue';
+import { computed, ref, watch, nextTick, onUnmounted } from 'vue';
 import './style/theme.css';
 import { EDGE_PRESET_COLORS, EDGE_DEFAULT_COLOR } from './utils/colorUtils';
 import { useFlowchartContext } from './composables/useFlowchartContext';
@@ -141,6 +149,7 @@ watch(() => props.visible, async (v) => {
     }
   }
 });
+onUnmounted(() => observer?.disconnect());
 </script>
 
 <style scoped>

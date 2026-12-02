@@ -3,6 +3,9 @@ import { PRESET_COLOR_NAMES, EDGE_COLOR_NAMES } from '.././utils/colorUtils';
 
 type I18nKey
   = | 'sidebar.title'
+    | 'clipboard.invalidEdge'
+    | 'colors.previous'
+    | 'colors.next'
     | 'node.defaultColor'
     | 'node.delete'
     | 'edge.defaultColor'
@@ -12,6 +15,7 @@ type I18nKey
     | 'toolbar.zoomIn'
     | 'toolbar.zoomOut'
     | 'toolbar.resetView'
+    | 'toolbar.fitView'
     | 'toolbar.delete'
     | 'sidebar.freeLine'
     | 'template.rectangle'
@@ -54,12 +58,16 @@ type I18nKey
 
 const messages: Record<Locale, Record<I18nKey, string>> = {
   'zh-CN': {
+    'clipboard.invalidEdge': '连线已存在，或端点节点已移除。',
+    'colors.previous': '上一组颜色',
+    'colors.next': '下一组颜色',
     'sidebar.title': '节点',
     'toolbar.undo': '撤销',
     'toolbar.redo': '重做',
     'toolbar.zoomIn': '放大',
     'toolbar.zoomOut': '缩小',
     'toolbar.resetView': '重置视图',
+    'toolbar.fitView': '适应全部内容',
     'toolbar.delete': '删除',
     'sidebar.freeLine': '直线',
     'node.defaultColor': '默认颜色',
@@ -105,12 +113,16 @@ const messages: Record<Locale, Record<I18nKey, string>> = {
     'color.darkPurple': '深紫',
   },
   'en-US': {
+    'clipboard.invalidEdge': 'This connection already exists or its endpoints are unavailable.',
+    'colors.previous': 'Previous colors',
+    'colors.next': 'Next colors',
     'sidebar.title': 'Nodes',
     'toolbar.undo': 'Undo',
     'toolbar.redo': 'Redo',
     'toolbar.zoomIn': 'Zoom in',
     'toolbar.zoomOut': 'Zoom out',
     'toolbar.resetView': 'Reset view',
+    'toolbar.fitView': 'Fit diagram',
     'toolbar.delete': 'Delete',
     'sidebar.freeLine': 'Line',
     'node.defaultColor': 'Default color',

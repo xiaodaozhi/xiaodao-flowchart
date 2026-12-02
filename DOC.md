@@ -53,7 +53,7 @@ src/
     │   ├── useDragFromSidebar.ts   # sidebar drag/drop node templates
     │   ├── useNodeDrag.ts          # node drag helper (available)
     │   ├── useNodeResize.ts        # node resize helper (available)
-    │   └── useKeyboard.ts          # keyboard shortcut registration
+    │   └── useEdgeRoutes.ts       # route cache and obstacle invalidation
     ├── types/
     │   └── index.ts                # All type definitions + shared constants
     └── utils/
@@ -217,48 +217,19 @@ const BASE_GRID_SIZE = 15;
 
 | State | Type | Owner | Description |
 |---|---|---|---|
-| `internalData` | `ref<FlowchartData>` | `useFlowchartModel` | Deep clone of the incoming `modelValue`; the single source of truth for rendering |
+| `internalData` | `shallowRef<FlowchartData>` | `useFlowchartModel` | Immutable render state |
 | `viewport` | `ref<CanvasViewport>` | `useCanvasPanZoom` | `{ panX, panY, zoom }`; the camera. Updated by wheel, toolbar buttons, drag |
 | `selection` | `{ selectedNodeId, selectedEdgeId, selectedFreeLineId }` | `useSelection` | Current selection (only one kind is active at a time) |
 | `drawingState` | `ref<EdgeDrawingState \| null>` | `useEdgeDrawing` | In-progress edge being drawn from an anchor |
 | `editingNodeId` | `ref<string \| null>` | `FlowchartContainer` | Node whose label is being edited inline |
-| `history` | `ref<FlowchartData[]>` | `FlowchartContainer` | Snapshot stack for undo/redo (max 50) |
-| `historyIndex` | `ref<number>` | `FlowchartContainer` | Pointer into `history`; entries after it are redo-able |
-| `internalClipboard` | `ref<FlowchartData \| null>` | `FlowchartContainer` | Copy/cut buffer for internal paste |
+| `history` | `shallowRef<FlowchartData[]>` | `useFlowchartModel` | Snapshot stack for undo/redo (max 50) |
+| `index` | `ref<number>` | `useFlowchartModel` | Pointer into `history`; entries after it are redo-able |
 | `lineToolActive` | `ref<boolean>` | `FlowchartContainer` | Free-line drawing tool toggle (Shift+click also triggers it) |
 | `selectedNodeTool` | `ref<NodeType \| null>` | `FlowchartContainer` | Active node tool from the sidebar (click-drag to place) |
 
 ### 4.2 v-model Data Sync
 
-`FlowchartContainer` builds the model once:
-
-```typescript
-const model = useFlowchartModel(modelValueRef, (value) => emit('update:modelValue', value));
-```
-
-`useFlowchartModel` keeps `internalData` as a deep clone of the prop and exposes CRUD operations (`addNode`, `updateNode`, `removeNode`, `addEdge`, `removeEdge`, `moveNode`, `setNodePosition`, `resizeNode`, `updateNodeLabel`, `updateNodeStyle`, `addFreeLine`, …). Every operation follows the same immutable pattern:
-
-```typescript
-function commit(newData: FlowchartData) {
-  internalData.value = newData;                       // replace reference (reactive trigger)
-  emit('update:modelValue', deepClone(newData));      // hand the parent a fresh copy
-}
-
-function addNode(/* ... */): string {
-  const newData = deepClone(internalData.value);
-  newData.nodes.push(newNode);
-  commit(newData);                                    // parent gets a new object, never the internal one
-  return newNode.id;
-}
-```
-
-Consequences:
-
-- The parent's `FlowchartData` is never mutated in place.
-- External changes to `modelValue` are observed by a `watch` inside the model (`{ deep: true }`) and synced back into `internalData`, so two-way binding works in both directions.
-- Because the payload is a plain JSON-serializable object, persistence is trivial: `JSON.stringify(data.value)` round-trips with no proprietary format.
-
----
+The model keeps immutable item snapshots in a shallow ref. Each local edit replaces changed items and emits a fresh graph. The host receives separate item objects. Per-item computed snapshots track reactive changes made by the host. Unchanged items can be reused by the renderer and history.
 
 ## 5. Layout Constants & Coordinate System
 
@@ -273,7 +244,6 @@ ZOOM_STEP        = 1.08  (per wheel notch / toolbar click)
 EXIT_MARGIN      = 40    (edge routing: how far a connector exits a node before turning)
 NODE_PADDING     = 15    (edge routing: obstacle inflation around a node)
 BEND_PENALTY     = 20    (edge routing: cost added per turn in the grid search)
-MAX_AVOIDANCE_PASSES = 80 (edge routing: max local detour iterations)
 ```
 
 ### 5.1 Two coordinate spaces
@@ -329,7 +299,7 @@ Because it is SVG (not Canvas 2D), there is no DPR scaling step and no manual `r
 
 ### 6.3 Arrowheads
 
-Arrowheads use a **per-color `<marker>`** defined in the canvas `<defs>` (one marker per distinct stroke color). This avoids the `fill="context-stroke"` limitation on iOS Safari. `FlowchartEdge` references `url(#arrowhead-<hex>)` so each edge gets a correctly colored head.
+Arrowheads use a **per-color `<marker>`** defined in the canvas `<defs>` (one marker per distinct stroke color). This avoids the `fill="context-stroke"` limitation on iOS Safari. `FlowchartEdge` references `url(#<prefix>-arrow-<index>)` so each edge gets a correctly colored head.
 
 ---
 
@@ -345,10 +315,10 @@ computeOrthogonalWaypoints(
   sourceRect?: Rect, targetRect?: Rect,
 ): Point[]
 
-buildRoundedPath(points: Point[], cornerRadius: number): string   // returns an SVG `d` string
+buildRoundedPath(points: Point[], cornerRadius: number, obstacles?: Rect[]): string   // returns an SVG `d` string
 ```
 
-`NodeRect` (id + type + x/y/width/height) is the minimal shape the engine needs; `FlowchartEdge` passes `allNodes` (excluding the two endpoints) so routing can avoid third-party nodes.
+`NodeRect` (id + type + x/y/width/height) is the minimal shape the engine needs; `useEdgeRoutes` passes `allNodes` (excluding the two endpoints) so routing can avoid third-party nodes.
 
 ### 7.1 Anchor directions
 
@@ -358,19 +328,13 @@ Each `AnchorPosition` maps to an outward direction vector (`anchorUtils.getDirec
 
 `buildSafeWaypoints` first tries the cheapest path:
 
-- Opposite anchors that are perfectly aligned (e.g. right to left on the same row) become a straight line.
+- Facing anchors that are perfectly aligned (e.g. right to left on the same row) become a straight line.
 - Otherwise it exits straight out of the source anchor (`EXIT_MARGIN` units) and enters straight into the target anchor, then connects with an L, Z, or U shaped skeleton chosen by the relative anchor orientation (`sameSide`, `bothH`, `bothV`, `hToV`, `vToH`).
 - For each candidate corner it tests `cornerSafe`: the two sub-segments must not touch either node body. If the direct corner is blocked it tries the alternate corner, then extends past the node and crosses on the perpendicular axis via `safeCrossCoord`.
 
 ### 7.3 Obstacle avoidance
 
-When `allNodes` is supplied, `avoidThirdPartyNodes` runs after the base skeleton:
-
-1. It skips routing when `findFirstBlockedSegment` finds no blocked segment.
-2. Otherwise it first tries a global detour `routeAroundAllNodes`, which builds a **grid graph** over the bounding region (see 7.4) and runs a shortest-path search.
-3. If the global route fails, it falls back to a local, iterative approach: up to `MAX_AVOIDANCE_PASSES` (80) passes, each finds the first blocked segment and wraps that single node via `routeAroundNode` (go around top/bottom or left/right depending on travel direction), then `cleanPath` merges collinear points.
-
-Text nodes (`type === 'text'`) are excluded from obstacles, so connectors can pass over annotation text.
+Start with obstacles that intersect the candidate path. Search their grid and validate the detour against all obstacles, adding newly encountered blockers until the path is clear. When a gap is too narrow for normal padding, retry with reduced clearance. Fully overlapping geometry can make a clear path impossible. Text annotations are excluded from obstacle testing.
 
 ### 7.4 Grid graph + Dijkstra
 
@@ -383,7 +347,7 @@ For hard cases, `findGridRoute` builds an orthogonal grid graph:
 ### 7.5 Path cleaning and rounding
 
 - `cleanPath` removes duplicate consecutive points and collapses three or more collinear points into a single turn, keeping the polyline minimal.
-- `buildRoundedPath` emits the final SVG `d` string. The default `cornerRadius` is `8` (from `DEFAULT_EDGE_STYLE`), overridable per edge via `EdgeStyle.cornerRadius`.
+- `buildRoundedPath` emits the final SVG `d` string. The default `cornerRadius` is `8` (from `DEFAULT_EDGE_STYLE`), overridable per edge via `EdgeStyle.cornerRadius`. Rounded corners are limited by adjacent segment lengths and obstacle bounds. Labels sit at the center of the longest routed segment.
 
 The routing result is a pure `Point[]`, so callers only ever consume the resulting `d` string. Custom routing can replace `computeOrthogonalWaypoints` / `buildRoundedPath` without touching the rest of the stack.
 
@@ -420,7 +384,7 @@ Rather than hit-testing raw coordinates, the canvas relies on SVG element attrib
 - `[data-edge-id]`, `[data-edge-handle]` for edges and their endpoints.
 - `[data-freeline-id]`, `[data-freeline-handle]` for free lines.
 
-This keeps geometry out of the event handlers and leverages the browser's own hit-testing. Hover highlight for edge reroute and edge drawing uses a proximity test (`findAnchorNearPoint`, radius ~20 to 25 world units).
+Drawing and rerouting share one hit test for hover and release. The canvas chooses the nearest eligible anchor within 25 CSS pixels of the pointer.
 
 ### 8.3 Mouse
 
@@ -432,7 +396,7 @@ This keeps geometry out of the event handlers and leverages the browser's own hi
 | Click edge | Select edge (emit `edgeSelect`) |
 | Drag edge endpoint handle | Reroute edge to a nearby anchor |
 | Drag empty canvas | Pan |
-| Middle-button drag | Pan |
+| Middle- or right-button drag | Pan |
 | Wheel | Cursor-anchored zoom |
 | Click free line | Select free line |
 | Drag free line endpoint / body | Move endpoint / whole line |
@@ -451,13 +415,13 @@ See [Section 12](#12-undo-redo) for undo/redo keys. The rest:
 | Arrow keys | Nudge selected node by one grid step (`Shift` = 4x) |
 | `Ctrl/Cmd + X` | Cut selection |
 | `Ctrl/Cmd + C` | Copy selection |
-| `Ctrl/Cmd + V` | Paste (internal buffer, else system-clipboard text as a text node) |
+| `Ctrl/Cmd + V` | Paste (system diagram item or plain text as a text node) |
 
-`useKeyboard` attaches a `window` `keydown` listener and removes it on unmount. `Ctrl/Cmd + Z` / `Shift + Z` / `Y` for undo/redo and `Ctrl/Cmd + X/C` are handled by a second `window` listener in `FlowchartContainer` to coexist with the edit overlay.
+The focused diagram handles keyboard, copy, cut and paste events on its root element. Text inputs and IME composition keep their native behavior.
 
 ### 8.5 Touch
 
-The component is touch-capable through Pointer Events: `onPointerDown/Move/Up` already unify mouse and touch. `touch-action: none` on the wrapper and SVG prevents the browser from hijacking pan/zoom gestures, so a single finger pans the canvas and a drag on a node moves it. Pinch-zoom is not yet implemented (wheel zoom is the only zoom path).
+Pointer Events handle both mouse and touch. One finger can pan the canvas or move a node. Only the pointer that started a gesture can move or finish it. Touch users can zoom with the toolbar controls or choose Fit diagram.
 
 ### 8.6 Context menus
 
@@ -467,12 +431,7 @@ There is no context menu in the current build; right-click is suppressed (`@cont
 
 ## 9. Clipboard Protocol
 
-- **Copy / Cut**: `copySelection` snapshots the selected node (with its `style`), edge (with `style`), or free line into `internalClipboard` as a minimal `FlowchartData`. `cutSelection` copies then deletes.
-- **Paste (internal)**: `pasteClipboard` regenerates IDs via `idGenerator.generateId`, remaps edge endpoints to the new node ids, and offsets every pasted item by `PASTE_OFFSET (30) * pasteCounter` so repeated pastes stack diagonally. It emits a fresh `FlowchartData`.
-- **Paste (external)**: a `window` `paste` listener handles `Ctrl/Cmd + V`. If `internalClipboard` is empty and the system clipboard holds plain text, the text becomes a new `text` node placed at the center of the current viewport (labels longer than 100 chars are truncated).
-- **Sidebar drag**: node templates can also be dragged from `NodeSidebar` and dropped on the canvas (`@drop`), which creates a node at the dropped world coordinate.
-
----
+Copy and cut write one typed item to `application/x-xiaodao-flowchart+json` and a plain-text fallback. Paste remaps the item ID, offsets nodes and free lines, and validates connection endpoints and duplicates. Invalid connections leave the model intact and show feedback. Plain text, including whitespace and multiline content, creates one labeled node at the visible canvas center in a single update. The label editor keeps native text clipboard operations.
 
 ## 10. Theme System
 
@@ -500,28 +459,13 @@ To customize, a consumer overrides variables in their own stylesheet loaded afte
 
 ## 11. Responsive Adaptation
 
-`FlowchartContainer` accepts `width` / `height` props (number pixel or CSS string). When omitted, the root uses `width: 100%` and `height: 100vh`, and `canvas-area` is `flex: 1` so the SVG always fills its parent. Because the SVG is `width: 100%; height: 100%`, the viewport size is read from `canvasAreaRef.clientWidth/Height` at mount and on every `resetView`. There is no `ResizeObserver` in the current build; resizing the host is handled by the flex layout and the next reset/zoom interaction.
+`FlowchartContainer` accepts `width` / `height` props (number pixel or CSS string). When omitted, the root uses `width: 100%` and `height: 100vh`, and `canvas-area` is `flex: 1` so the SVG always fills its parent. Because the SVG is `width: 100%; height: 100%`, the viewport size is read from `canvasAreaRef.clientWidth/Height` at mount and on every `resetView`. The viewport follows the flex layout when the host resizes; the next reset or zoom reads its current size.
 
 ---
 
 ## 12. Undo / Redo
 
-`FlowchartContainer` maintains an in-component history:
-
-```typescript
-const MAX_HISTORY = 50
-const history = ref<FlowchartData[]>([])
-const historyIndex = ref(-1)
-```
-
-- A `watch(modelValue, …, { immediate: true, deep: true })` pushes a deep-cloned snapshot whenever the data changes from **outside** the undo/redo actions.
-- `undo()` / `redo()` set `suppressHistory = true` before emitting the restored snapshot, so the subsequent `watch` does not re-record the jump.
-- Redo entries ahead of the current index are discarded when a new edit is made (`history = history.slice(0, historyIndex + 1)`).
-- `pushHistory` trims the oldest snapshot when `history.length > MAX_HISTORY`.
-
-Keyboard: `Ctrl/Cmd + Z` undoes, `Ctrl/Cmd + Shift + Z` or `Ctrl/Cmd + Y` redoes.
-
----
+The model keeps up to 50 immutable document states with shared unchanged items. Live drag updates reach the host at most once per animation frame, plus the final release. A completed move or resize records one step. Escape or pointer cancellation restores the starting state. Undo and redo publish restored data and new edits discard the redo branch. Mode changes preserve history. An explicit document-key change resets interaction and history; a stable key preserves history across external edits to the same document.
 
 ## 13. Extension Points / Roadmap
 
@@ -537,7 +481,7 @@ Keyboard: `Ctrl/Cmd + Z` undoes, `Ctrl/Cmd + Shift + Z` or `Ctrl/Cmd + Y` redoes
 
 ### 13.3 Interaction
 
-- **Pinch-zoom**: add a touch pinch handler alongside `useCanvasPanZoom.handleWheel`.
+Pointer Events handle both mouse and touch. One finger can pan the canvas or move a node. Only the pointer that started a gesture can move or finish it. Touch users can zoom with the toolbar controls or choose Fit diagram.
 - **Context menus**: wire `@contextmenu` (currently suppressed) to a menu component.
 - **Multi-select**: `useSelection` currently holds a single node / edge / free line; extend it for range or box selection.
 
@@ -553,7 +497,7 @@ Keyboard: `Ctrl/Cmd + Z` undoes, `Ctrl/Cmd + Shift + Z` or `Ctrl/Cmd + Y` redoes
 | Near | More node shapes (rounded, hexagon, etc.) | - |
 | Near | Multi-select and box selection | - |
 | Near | Context menus (node / edge / canvas) | - |
-| Mid | Pinch-zoom on touch | - |
+Pointer Events handle both mouse and touch. One finger can pan the canvas or move a node. Only the pointer that started a gesture can move or finish it. Touch users can zoom with the toolbar controls or choose Fit diagram.
 | Mid | Snap-to-node and alignment guides | - |
 | Mid | Export to SVG / PNG | - |
 | Mid | Minimap | - |
@@ -564,7 +508,7 @@ Keyboard: `Ctrl/Cmd + Z` undoes, `Ctrl/Cmd + Shift + Z` or `Ctrl/Cmd + Y` redoes
 
 ## 14. Development Notes
 
-1. **Immutable commits.** Every edit deep-clones the whole `FlowchartData` and emits a fresh object. This is simple and correct but allocates a full copy per keystroke/drag frame; for very large diagrams a patch-based or structural-sharing model could reduce GC pressure.
+1. **Immutable edits.** Replace modified items and reuse unchanged geometry. Keep mutable host objects separate from history.
 2. **Single decision-maker.** `FlowchartCanvas` emits semantic events; `FlowchartContainer` is the only place that calls model mutations. Keep it that way when adding features.
 3. **World-space first.** Convert every pointer coordinate to world space at the boundary (`sc()` / `screenToCanvas`) so snapping, anchors, and routing never depend on zoom.
 4. **Hit-testing via attributes.** Prefer `data-*` attributes and `closest()` over manual geometry in the event handlers.
@@ -578,8 +522,8 @@ Keyboard: `Ctrl/Cmd + Z` undoes, `Ctrl/Cmd + Shift + Z` or `Ctrl/Cmd + Y` redoes
 
 `FlowchartNode` draws the shape as a native SVG primitive (`<rect>`, `<polygon>`, or `<ellipse>`) and renders the **label inside a `<foreignObject>`** containing an HTML `<div>`. The `foreignObject` is what enables proper text wrapping (`word-break`, `white-space: pre-wrap`) and vertical centering that pure SVG `<text>` cannot do cleanly.
 
-- Default fill is theme-derived (`DEFAULT_COLOR = #fff` in light, the dark default in `theme-dark`) when `style.backgroundColor` is absent. `FlowchartContainer.onPickNodeColor` clears `backgroundColor` / `textColor` when the default is chosen so the theme value resumes.
-- Text color is computed with `contrastColor(bg)` so labels stay readable on any background.
+- Default fill is theme-derived (`DEFAULT_COLOR = #fff` in light, the dark default in `theme-dark`) when `style.backgroundColor` is absent. `FlowchartContainer.onPickNodeColor` clears `backgroundColor` when the default is chosen so the theme value resumes.
+- Explicit `style.textColor` takes priority. Otherwise the component chooses black or white from the background luminance.
 - `AnchorPoints` (4 connection dots) and `ResizeHandles` (8 handles, when selected) are rendered as child SVG groups; their pointer targets carry `data-*` attributes used by the canvas hit-testing.
 - `parallelogram` uses a skew of `min(15, w * 0.15)`; `diamond` is the polygon `(cx,top) (right,cy) (cx,bottom) (left,cy)`.
 
@@ -590,14 +534,14 @@ Keyboard: `Ctrl/Cmd + Z` undoes, `Ctrl/Cmd + Shift + Z` or `Ctrl/Cmd + Y` redoes
 Each node exposes 4 anchors (`top`, `right`, `bottom`, `left`). `AnchorPoints` renders them as small dots; `getAnchorDisplayPoint` gives their on-screen position (in world space, inside the transform group) for hit-testing.
 
 - **Drawing a new edge**: pressing an anchor starts `useEdgeDrawing` (`drawingState.active`); `onPointerMove` updates the cursor world position and `FlowchartCanvas` shows a dashed preview routed from the source anchor to the mouse; releasing over a nearby target anchor calls `model.addEdge`, which rejects self-loops and duplicate edges. Releasing on empty space cancels.
-- **Rerouting an existing edge**: selecting an edge shows its two endpoint handles (`edge-handles-layer`). Dragging a handle enters `drag.type === 'edgeHandle'`; `onPointerMove` shows a dashed preview and tracks the nearest anchor (`hoveredNodeId` / `hoveredAnchor`, radius ~25), and `onPointerUp` emits `edgeReroute`, which rewires that endpoint to the new node/anchor (never to the other endpoint of the same edge).
+- **Rerouting an existing edge**: selecting an edge shows its two endpoint handles (`edge-handles-layer`). Dragging a handle enters `drag.type === 'edgeHandle'`; `onPointerMove` shows a dashed preview and tracks the nearest anchor (`hoveredNodeId` / `hoveredAnchor`, radius 25 CSS pixels), and `onPointerUp` emits `edgeReroute`, which rewires that endpoint to the new node/anchor (never to the other endpoint of the same edge).
 - Free lines have no anchors; they are moved by dragging an endpoint handle or the line body.
 
 ---
 
 ## 17. Free Lines
 
-Free lines (`FreeLine`) are annotation strokes not bound to nodes. They are created by the Line tool (`lineToolActive`) or Shift+click drag on empty canvas, or by dragging the Line template from the sidebar. `FlowchartCanvas` renders each as a transparent wide `<line>` (hit area) plus the visible stroke, and shows two endpoint handles when selected. Moving an endpoint or the body emits `freeLineMove`, which `FlowchartContainer` maps to `model.moveFreeLine`. Style (`strokeColor`, `strokeWidth`) is edited through `EdgeActionBar` (shared with edges). Free lines live in `FlowchartData.freeLines` and are included in v-model, copy/paste, and undo/redo.
+Free lines (`FreeLine`) are annotation strokes not bound to nodes. They are created by the Line tool (`lineToolActive`) or Shift+click drag on empty canvas, or by dragging the Line template from the sidebar. `FlowchartCanvas` renders each as a transparent wide `<line>` (hit area) plus the visible stroke, and shows two endpoint handles when selected. Moving an endpoint or the body emits `freeLineMove`, which `FlowchartContainer` maps to `model.updateLine`. Style (`strokeColor`, `strokeWidth`) is edited through `EdgeActionBar` (shared with edges). Free lines live in `FlowchartData.freeLines` and are included in v-model, copy/paste, and undo/redo.
 
 ---
 
@@ -607,8 +551,8 @@ Free lines (`FreeLine`) are annotation strokes not bound to nodes. They are crea
 
 - **Wheel zoom is cursor-anchored**: `handleWheel` keeps the world point under the cursor fixed by adjusting `panX/panY` proportionally to the zoom ratio (`scale = newZoom / zoom`). Zoom is clamped to `[MIN_ZOOM=0.1, MAX_ZOOM=10]`.
 - **Toolbar zoom**: `zoomAtCenter` zooms around the viewport center (used by the zoom-in / zoom-out buttons) with the same `ZOOM_STEP = 1.08`.
-- **Reset view**: `resetView` centers the bounding box of all nodes at `zoom = 1`.
-- **Pan clamp**: `applyPanClamp` prevents the content from being panned fully off-screen when it is larger than the viewport (padding `EDGE_PAD = 100`). It runs after wheel zoom, center zoom, and on reset.
-- **Drag pan**: `drag.type === 'pan'` (empty-canvas drag or middle button) emits `panMove`, which writes `viewport.panX/panY` directly.
+- Reset centers the bounds of nodes and free lines at 100%. Fit diagram includes the rendered SVG content bounds for routed edges and labels, then scales the result to the available canvas within the supported zoom range.
+- **Pan clamp**: `applyPanClamp` prevents the content from being panned fully off-screen when it is larger than the viewport (padding `EDGE_PAD = 100`). Both wheel and toolbar zoom apply the clamp.
+- **Drag pan**: `drag.type === 'pan'` (empty-canvas drag, middle or right button) emits `panMove`, which writes `viewport.panX/panY` directly.
 
 All transforms go through the single `<g transform="translate(panX, panY) scale(zoom)">`, so nodes, edges, free lines, handles, and the text editor overlay stay perfectly aligned at every zoom level.

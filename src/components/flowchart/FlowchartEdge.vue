@@ -3,8 +3,6 @@
     :data-edge-id="edge.id"
     class="flowchart-edge"
     :class="{ selected: isSelected }"
-    @click.stop="$emit('click', edge.id)"
-    @dblclick.stop="$emit('dblClick', edge.id)"
   >
     <!-- Hit area (wider invisible path) -->
     <path
@@ -43,53 +41,23 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import './style/theme.css';
-import type { FlowchartEdge, FlowchartNode } from './types';
-import { getAnchorPoint } from './utils/anchorUtils';
-import { computeOrthogonalWaypoints, buildRoundedPath } from './utils/edgeRouting';
-import { midpoint } from './utils/geometry';
-
-import type { NodeRect } from './utils/edgeRouting';
+import type { FlowchartEdge } from './types';
+import type { Point } from './utils/geometry';
+import { routeLabelPoint } from './utils/edgeRouting';
 
 const props = defineProps<{
   edge: FlowchartEdge;
-  sourceNode: FlowchartNode;
-  targetNode: FlowchartNode;
+  points: Point[];
+  pathD: string;
   isSelected: boolean;
-  allNodes?: NodeRect[];
-}>();
-
-defineEmits<{
-  click: [edgeId: string];
-  dblClick: [edgeId: string];
+  markerUrl?: string;
 }>();
 
 const edgeColor = computed(() => props.edge.style?.strokeColor ?? '#555555');
-const markerUrl = computed(() => `url(#arrowhead-${edgeColor.value.replace('#', '')})`);
-const cornerRadius = computed(() => props.edge.style?.cornerRadius ?? 8);
 const strokeWidth = computed(() => props.edge.style?.strokeWidth ?? 2);
 const hitWidth = computed(() => Math.max(strokeWidth.value + 8, 14));
 
-const sourcePoint = computed(() => getAnchorPoint(props.sourceNode, props.edge.sourceAnchor));
-const targetPoint = computed(() => getAnchorPoint(props.targetNode, props.edge.targetAnchor));
-
-const pathD = computed(() => {
-  const excludeIds = [props.edge.sourceNodeId, props.edge.targetNodeId];
-  const srcRect = { x: props.sourceNode.x, y: props.sourceNode.y, width: props.sourceNode.width, height: props.sourceNode.height };
-  const tgtRect = { x: props.targetNode.x, y: props.targetNode.y, width: props.targetNode.width, height: props.targetNode.height };
-  const waypoints = computeOrthogonalWaypoints(
-    sourcePoint.value, props.edge.sourceAnchor,
-    targetPoint.value, props.edge.targetAnchor,
-    props.allNodes,
-    excludeIds,
-    srcRect,
-    tgtRect,
-  );
-  return buildRoundedPath(waypoints, cornerRadius.value);
-});
-
-const labelPoint = computed(() => {
-  return midpoint(sourcePoint.value, targetPoint.value);
-});
+const labelPoint = computed(() => routeLabelPoint(props.points));
 </script>
 
 <style scoped>
